@@ -293,9 +293,14 @@ final class StatusItemController: NSObject {
         let tracking = TrackingContainer(frame: NSRect(origin: .zero, size: size))
         tracking.onEnter = { [weak self] in self?.closeTimer?.invalidate() }
         tracking.onExit = { [weak self] in self?.scheduleClose() }
-
         let glass: NSView
         if #available(macOS 26.0, *) {
+            // Clip the entire surface as SwiftUI switches pages and the glass resizes.
+            tracking.wantsLayer = true
+            tracking.layer?.cornerRadius = Theme.corner
+            tracking.layer?.cornerCurve = .continuous
+            tracking.layer?.masksToBounds = true
+
             let g = NSGlassEffectView(frame: tracking.bounds)
             g.cornerRadius = Theme.corner
             g.style = .regular                     // frosted enough that windows behind never hurt legibility
