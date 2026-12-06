@@ -51,7 +51,7 @@
 - 安装：`/Applications/Claude.app` 或 `~/Library/Application Support/Claude` 存在（Windows `%APPDATA%\Claude`）。
 - 登录：`config.json` 的 `lastKnownAccountUuid`（非机密明文标识）。**不读取** `oauth:tokenCache*`（加密 token）、Cookies、Keychain，不修改任何 Desktop 文件。
 - 额度：Desktop 自己写的 `plan-usage-history.json`（`samples[].{t, org, u.fh, u.sd}`，百分比，无重置时间）。格式非公开，只读，UI 标注"Claude Desktop 本地记录 · 更新于 X"。
-- 与 Claude Code 合并：仅当 `accountUuid` 相等且（若双方都有）`organizationUuid` 相等。
+- 与 Claude Code 永不合并为一张卡片；仅当 `accountUuid` 相等且（若双方都有）`organizationUuid` 相等时，借用 Claude Code 登录记录里的脱敏邮箱和套餐标签。
 
 ## 5. Codex
 

@@ -20,6 +20,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var refreshIntervalMinutes = 5
     /// System notification when a reliable quota window turns amber / red.
     public var lowQuotaNotifications = true
+    /// Claude Code config directories where the user switched the status line integration off.
+    /// Everywhere else it is installed automatically (default on).
+    public var statusLineOptOut: [String] = []
     public init() {}
 
     public static let refreshChoices = [0, 2, 5, 15, 30]
@@ -39,6 +42,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         menuBarShowsTokens = (try? c.decode(Bool.self, forKey: .menuBarShowsTokens)) ?? d.menuBarShowsTokens
         refreshIntervalMinutes = (try? c.decode(Int.self, forKey: .refreshIntervalMinutes)) ?? d.refreshIntervalMinutes
         lowQuotaNotifications = (try? c.decode(Bool.self, forKey: .lowQuotaNotifications)) ?? d.lowQuotaNotifications
+        statusLineOptOut = (try? c.decode([String].self, forKey: .statusLineOptOut)) ?? d.statusLineOptOut
     }
 
     public static func load(_ url: URL) -> AppSettings {
@@ -86,6 +90,9 @@ public final class EngineWorker: @unchecked Sendable {
     private var fileStamps: [String: Date] = [:]
     private var claudeExe: String?
     private var codexExe: String?
+    /// Only the menu-bar app applies the default-on status line policy (not the CLI).
+    private var autoInstallStatusLine = false
+    private(set) var statusLineErrors: [String: String] = [:]
 
     public init(paths: TokPulsePaths, helperPath: String?) {
         self.paths = paths; self.helperPath = helperPath
@@ -115,6 +122,7 @@ public final class EngineWorker: @unchecked Sendable {
 
     func start() {
         queue.async { [self] in
+            autoInstallStatusLine = true
             bootstrap()
             startWatching()
             startTimer()
@@ -285,6 +293,15 @@ public final class EngineWorker: @unchecked Sendable {
             results.append((ClaudeAuthResolver.resolve(inputs), dir))
         }
         claudeResults = results
+        ensureStatusLines()
+    }
+
+    /// Default-on status line integration for every detected Claude Code config directory.
+    /// Idempotent: once installed this is a few stat/read calls and writes nothing.
+    private func ensureStatusLines() {
+        guard autoInstallStatusLine, let helperPath else { return }
+        statusLineErrors = StatusLineInstaller(paths: paths, helperPath: helperPath)
+            .ensureDefault(configDirs: configDirs, optedOut: Set(settings.statusLineOptOut))
     }
 
     /// Codex live quota via `codex app-server`: only when ChatGPT auth may be in effect, never in
@@ -383,8 +400,7 @@ public final class EngineWorker: @unchecked Sendable {
 
         // History + forecasts. Claude Desktop's own local samples seed the history once per new sample.
         var seed: [UsageStore.QuotaSample] = []
-        if let did = desktop.identity, let newest = desktop.latestSample?.at, newest != lastDesktopSeeded {
-            let id = did.accountUuid ?? "claude-desktop"
+        if let id = desktop.accountId, let newest = desktop.latestSample?.at, newest != lastDesktopSeeded {
             seed = desktop.historySamples(accountId: id).filter { lastDesktopSeeded == nil || $0.at > lastDesktopSeeded! }
             lastDesktopSeeded = newest
         }
@@ -523,17 +539,28 @@ public final class MonitorEngine {
         return StatusLineInstaller(paths: paths, helperPath: h).state(configDir: configDir)
     }
 
-    /// Explicit user action only (after the consent dialog).
-    public func installStatusLine(configDir: URL) throws {
+    /// Settings switch. Turning it off restores the original status line and remembers the
+    /// choice so the default-on policy does not reinstall it.
+    public func setStatusLine(enabled: Bool, configDir: URL) throws {
         guard let h = worker.helperPath else { return }
-        try StatusLineInstaller(paths: paths, helperPath: h).install(configDir: configDir)
+        let inst = StatusLineInstaller(paths: paths, helperPath: h)
+        var s = settings
+        if enabled {
+            try inst.install(configDir: configDir)
+            s.statusLineOptOut.removeAll { $0 == configDir.path }
+        } else {
+            try inst.uninstall(configDir: configDir)
+            if !s.statusLineOptOut.contains(configDir.path) { s.statusLineOptOut.append(configDir.path) }
+        }
+        settings = s
         worker.scheduleRecompute()
     }
 
-    public func uninstallStatusLine(configDir: URL) throws {
-        guard let h = worker.helperPath else { return }
-        try StatusLineInstaller(paths: paths, helperPath: h).uninstall(configDir: configDir)
-        worker.scheduleRecompute()
+    public func statusLineError(configDir: URL, completion: @escaping @MainActor (String?) -> Void) {
+        worker.queue.async { [worker] in
+            let e = worker.statusLineErrors[configDir.path]
+            DispatchQueue.main.async { completion(e) }
+        }
     }
 
     nonisolated static func sameContent(_ a: MonitorSnapshot?, _ b: MonitorSnapshot) -> Bool {

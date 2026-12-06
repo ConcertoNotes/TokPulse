@@ -34,7 +34,6 @@ struct SettingsView: View {
     @Bindable var engine: MonitorEngine
     let updates: UpdateController
     @State private var dirs: [URL] = []
-    @State private var pendingInstall: URL?
     @State private var message: String?
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
@@ -64,11 +63,11 @@ struct SettingsView: View {
             }
             Section {
                 ForEach(dirs, id: \.path) { d in
-                    StatusLineRow(engine: engine, dir: d, onRequestInstall: { pendingInstall = d }, onMessage: { message = $0 })
+                    StatusLineRow(engine: engine, dir: d, onMessage: { message = $0 })
                 }
-                Text("启用后，Claude Code 每次刷新状态栏时把 rate_limits 中的额度百分比和重置时间写入本地（只保存这几个字段）。已有状态栏命令会被完整保留并继续运行；关闭时原样恢复。")
+                Text("默认开启：Claude Code 登录官方账号时，每次回复后状态栏都会推送 5 小时 / 每周额度和重置时间，TOKPULSE 只保存这几个字段。修改 settings.json 前会自动备份，原有状态栏命令会被完整保留并继续运行；关闭时原样恢复。")
                     .font(.caption).foregroundStyle(.secondary)
-            } header: { Text("Claude Code 状态栏集成（可选）") }
+            } header: { Text("Claude Code 状态栏集成") }
             Section("Codex") {
                 Toggle("ChatGPT 登录时通过 codex app-server 按需读取额度", isOn: $engine.settings.codexLiveQuery)
                 Text("仅在检测到 ChatGPT 登录时启动，最多每 5 分钟一次，失败后指数退避；API 模式下从不调用。").font(.caption).foregroundStyle(.secondary)
@@ -96,61 +95,53 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 460, height: 560)
         .onAppear { engine.configDirs { dirs = $0 } }
-        .alert("启用 Claude Code 状态栏集成？", isPresented: Binding(get: { pendingInstall != nil }, set: { if !$0 { pendingInstall = nil } })) {
-            Button("同意并启用") {
-                if let d = pendingInstall {
-                    do { try engine.installStatusLine(configDir: d); message = "已启用：\(d.path)/settings.json（原文件已备份）" }
-                    catch { message = error.localizedDescription }
-                }
-                pendingInstall = nil
-            }
-            Button("取消", role: .cancel) { pendingInstall = nil }
-        } message: {
-            Text("""
-            将修改 \(pendingInstall?.appendingPathComponent("settings.json").path ?? "") 中的 statusLine.command，指向 TOKPULSE 的小型辅助程序。
-            • 只保存额度百分比、重置时间、认证方式标记，不保存会话内容与密钥
-            • 原有状态栏命令会被保留并继续输出
-            • 修改前自动备份原文件，可随时在此关闭并恢复
-            """)
-        }
     }
 }
 
 struct StatusLineRow: View {
     let engine: MonitorEngine
     let dir: URL
-    var onRequestInstall: () -> Void
     var onMessage: (String) -> Void
     @State private var state: StatusLineInstaller.InstallState = .notInstalled
+    @State private var error: String?
 
     var body: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(dir.path.replacingOccurrences(of: FileManager.default.homeDirectoryForCurrentUser.path, with: "~"))
                     .font(.system(size: 12, weight: .medium))
-                Text(stateText).font(.caption).foregroundStyle(.secondary)
+                Text(stateText).font(.caption).foregroundStyle(error == nil ? Color.secondary : Color.orange)
             }
             Spacer()
-            switch state {
-            case .installed, .inconsistent:
-                Button("关闭并恢复") {
-                    do { try engine.uninstallStatusLine(configDir: dir); onMessage("已恢复原状态栏配置"); refresh() }
-                    catch { onMessage(error.localizedDescription) }
-                }
-            case .notInstalled:
-                Button("启用…") { onRequestInstall() }
-            }
+            Toggle("", isOn: Binding(get: { isOn }, set: { set($0) }))
+                .labelsHidden().toggleStyle(.switch)
         }
         .onAppear(perform: refresh)
         .onChange(of: engine.snapshot?.statusLine) { refresh() }
     }
 
+    private var isOn: Bool { if case .installed = state { return true }; return state == .inconsistent }
+
     private var stateText: String {
+        if let error { return "无法自动启用：\(error)" }
         switch state {
-        case .installed(let chained): return chained ? "已启用 · 正在串联原有状态栏" : "已启用"
-        case .inconsistent: return "配置不一致，建议关闭后重新启用"
-        case .notInstalled: return "未启用"
+        case .installed(let chained): return chained ? "已启用 · 原有状态栏照常运行" : "已启用"
+        case .inconsistent: return "已启用 · 串联记录缺失，重新打开开关可修复"
+        case .replaced: return "状态栏命令已被其他程序替换，打开开关可重新启用"
+        case .notInstalled: return engine.settings.statusLineOptOut.contains(dir.path) ? "已关闭" : "未启用"
         }
     }
-    private func refresh() { state = engine.statusLineState(configDir: dir) }
+
+    private func set(_ on: Bool) {
+        do {
+            try engine.setStatusLine(enabled: on, configDir: dir)
+            onMessage(on ? "已启用：\(dir.path)/settings.json（原文件已备份）" : "已关闭并恢复原状态栏配置")
+        } catch { onMessage(error.localizedDescription) }
+        refresh()
+    }
+
+    private func refresh() {
+        state = engine.statusLineState(configDir: dir)
+        engine.statusLineError(configDir: dir) { error = $0 }
+    }
 }

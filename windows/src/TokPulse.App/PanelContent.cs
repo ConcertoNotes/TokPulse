@@ -173,6 +173,10 @@ public sealed class PanelContent
         else if (s.Claude.Auth.Concat(s.Codex.Auth).Any(a => a.Mode == AuthMode.Expired) ||
                  (s.Claude.Accounts.Count + s.Codex.Accounts.Count > 0 && s.Health == HealthLevel.Unknown)) (level, text) = (HealthLevel.Warning, "额度数据待更新");
         else if (DateTimeOffset.UtcNow - s.GeneratedAt > TimeSpan.FromMinutes(15)) (level, text) = (HealthLevel.Warning, $"数据可能已过期 · {Ui.Relative(s.GeneratedAt)}更新");
+        // TOKPULSE itself is current, but a quota source may lag (e.g. Claude Desktop's local record).
+        else if (s.Claude.Accounts.Concat(s.Codex.Accounts).SelectMany(a => a.Windows).Where(w => w.IsStale(DateTimeOffset.UtcNow))
+                  .Select(w => (DateTimeOffset?)w.ObservedAt).Min() is { } oldest)
+            (level, text) = (HealthLevel.Warning, $"额度为 {Ui.Relative(oldest)}的读数 · 非实时");
         else (level, text) = (HealthLevel.Ok, "已连接本地数据源 · 实时更新");
         _footer.Children.Add(Ui.Dot(Ui.Health(level), 6));
         var t = Ui.Text(text, 10.5, secondary: true); Grid.SetColumn(t, 1); _footer.Children.Add(t);
@@ -256,11 +260,11 @@ public sealed class PanelContent
                 p.Children.Add(QuotaBar(acc.Windows[i], now));
             }
             p.Children.Add(Ui.CardDivider());
-            var fresh = EnumText.FreshnessOf(acc.UpdatedAt, now);
+            var anyStale = acc.Windows.Any(w => w.IsStale(now));
             var src = string.Join(" + ", acc.Windows.Select(w => w.Source.Label()).Distinct());
             var foot = new Grid();
             foot.ColumnDefinitions.Add(new ColumnDefinition()); foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            foot.Children.Add(Ui.Text($"{src} · 更新于 {Ui.Relative(acc.UpdatedAt)}", 9.5, color: fresh == Freshness.Stale ? Ui.Health(HealthLevel.Warning) : null, secondary: fresh != Freshness.Stale, trim: true));
+            foot.Children.Add(Ui.Text($"{src} · 更新于 {Ui.Relative(acc.UpdatedAt)}", 9.5, color: anyStale ? Ui.Health(HealthLevel.Warning) : null, secondary: !anyStale, trim: true));
             var link = Ui.UsageLink(acc.Family, compact: true); Grid.SetColumn(link, 1); foot.Children.Add(link);
             p.Children.Add(foot);
             foreach (var n in acc.Notes) p.Children.Add(Ui.Note("", n));
@@ -271,7 +275,7 @@ public sealed class PanelContent
     private static UIElement QuotaBar(QuotaWindow w, DateTimeOffset now)
     {
         var awaiting = w.IsAwaitingUpdate(now);
-        var stale = (now - w.ObservedAt).TotalHours > 12;     // shown, but grey: no longer describes the present
+        var stale = w.IsStale(now);     // older than FreshFor (30 min for 5 h, 3 h for weekly): shown grey with its age
         var level = awaiting || stale ? HealthLevel.Unknown : EnumText.ForRemaining(w.RemainingPercent);
         var c = Ui.Health(level);
         var p = new StackPanel { Spacing = 4 };
@@ -287,8 +291,8 @@ public sealed class PanelContent
         bottom.ColumnDefinitions.Add(new ColumnDefinition()); bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bottom.Children.Add(Ui.Text(w.ResetsAt is { } r
             ? (awaiting ? $"已于 {Ui.Clock(r)} 重置，等待新数据" : $"{Ui.Countdown(r, now)} · {Ui.Clock(r)}")
-            : "重置时间未知", 9.5, secondary: true));
-        var used = Ui.Text(stale ? $"旧数据 · 已用 {Math.Round(w.UsedPercent)}%" : $"已用 {Math.Round(w.UsedPercent)}%", 9.5, secondary: true);
+            : (w.Source == QuotaDataSource.ClaudeDesktopLocalHistory ? "Desktop 不记录重置时间" : "重置时间未知"), 9.5, secondary: true));
+        var used = Ui.Text(stale ? $"{Ui.Relative(w.ObservedAt)}读数 · 已用 {Math.Round(w.UsedPercent)}%" : $"已用 {Math.Round(w.UsedPercent)}%", 9.5, secondary: true);
         Grid.SetColumn(used, 1); bottom.Children.Add(used);
         p.Children.Add(bottom);
         if (Trend(w, now) is { } trend) p.Children.Add(trend);

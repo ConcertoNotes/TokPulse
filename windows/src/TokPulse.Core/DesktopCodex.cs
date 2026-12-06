@@ -2,12 +2,34 @@ using System.Text.Json.Nodes;
 
 namespace TokPulse.Core;
 
-/// Claude Desktop, detected independently. Reads ONLY `lastKnownAccountUuid` (config.json) and Desktop's own
-/// plan-usage-history.json. Never touches the encrypted token cache, cookies or DPAPI/Keychain data.
+/// Claude Desktop, detected independently. Reads ONLY `lastKnownAccountUuid` and `planUsageLastTrayOpenAt`
+/// (config.json) and Desktop's own plan-usage-history.json (percent samples, no reset times). Never touches the
+/// encrypted token cache, cookies or DPAPI/Keychain data.
+/// Desktop only samples every 15 min while its tray usage menu was used in the last 24 h; otherwise it
+/// records one sample per launch, so the file can be hours old.
 public sealed record ClaudeDesktopSnapshot(bool Installed, string? AccountUuid, ClaudeDesktopSnapshot.Sample? LatestSample, bool HistoryFileFound)
 {
     /// Every sample in Desktop's own history file (seeds the quota history curve).
     public List<Sample> AllSamples { get; init; } = new();
+    /// Last time the user opened / refreshed Desktop's tray usage menu.
+    public DateTimeOffset? LastTrayOpenAt { get; init; }
+
+    /// Desktop keeps polling for 24 h after the tray was last used (observed in Desktop's log).
+    public static readonly TimeSpan TrayPollWindow = TimeSpan.FromHours(24);
+    /// Desktop's background poll interval while active.
+    public static readonly TimeSpan PollInterval = TimeSpan.FromMinutes(15);
+
+    /// Panel account id of the Desktop card (never shared with a Claude Code card).
+    public string? AccountId => AccountUuid is null ? null : "claude-desktop:" + AccountUuid;
+
+    /// Why the local record may lag, or null while it is fresh.
+    public string? FreshnessHint(DateTimeOffset now)
+    {
+        if (LatestSample is not { } s || now - s.At <= PollInterval + TimeSpan.FromMinutes(5)) return null;
+        if (LastTrayOpenAt is { } t && now - t < TrayPollWindow)
+            return "Claude Desktop 约每 15 分钟记录一次额度；Desktop 未运行时不会更新";
+        return "Claude Desktop 已暂停后台记录：点任务栏 Claude 图标 →「刷新」，之后 24 小时内每 15 分钟更新一次";
+    }
 
     public List<UsageStore.QuotaSample> HistorySamples(string accountId)
     {
@@ -40,7 +62,11 @@ public sealed record ClaudeDesktopSnapshot(bool Installed, string? AccountUuid, 
             all = arr.OfType<JsonObject>().Select(s => (d: s.Num("t") is { } t ? DateParse.Epoch(t) : null, s))
                      .Where(x => x.d is not null).OrderBy(x => x.d)
                      .Select(x => { var u = x.s.Obj("u"); return new Sample(x.d!.Value, x.s.Str("org"), u.Num("fh"), u.Num("sd")); }).ToList();
-        return new ClaudeDesktopSnapshot(installed || config is not null, config.Str("lastKnownAccountUuid"), all.LastOrDefault(), File.Exists(historyPath)) { AllSamples = all };
+        return new ClaudeDesktopSnapshot(installed || config is not null, config.Str("lastKnownAccountUuid"), all.LastOrDefault(), File.Exists(historyPath))
+        {
+            AllSamples = all,
+            LastTrayOpenAt = config.Num("planUsageLastTrayOpenAt") is { } tray ? DateParse.Epoch(tray) : null,
+        };
     }
 
     public AuthState? AuthState

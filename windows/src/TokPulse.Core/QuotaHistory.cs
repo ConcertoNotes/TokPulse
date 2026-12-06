@@ -90,7 +90,7 @@ public static class QuotaAlertPlanner
         var state = new Dictionary<string, string>(previous);
         var alerts = new List<QuotaAlert>();
         foreach (var a in accounts)
-            foreach (var w in a.Windows.Where(w => !w.IsAwaitingUpdate(now) && now - w.ObservedAt < TimeSpan.FromHours(1)))
+            foreach (var w in a.Windows.Where(w => !w.IsAwaitingUpdate(now) && !w.IsStale(now)))
             {
                 var level = EnumText.ForRemaining(w.RemainingPercent, warningBelow, criticalBelow);
                 if (level is not (HealthLevel.Warning or HealthLevel.Critical)) continue;

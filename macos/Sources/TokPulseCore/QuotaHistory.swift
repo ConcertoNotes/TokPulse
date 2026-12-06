@@ -109,7 +109,7 @@ public enum QuotaAlertPlanner {
         var state = previous
         var alerts: [QuotaAlert] = []
         for a in accounts {
-            for w in a.windows where !w.isAwaitingUpdate(now: now) && now.timeIntervalSince(w.observedAt) < 3600 {
+            for w in a.windows where !w.isAwaitingUpdate(now: now) && !w.isStale(now: now) {
                 let level = HealthLevel.forRemaining(w.remainingPercent, warningBelow: warningBelow, criticalBelow: criticalBelow)
                 guard level == .warning || level == .critical else { continue }
                 let period = w.resetsAt.map { String(Int($0.timeIntervalSince1970)) } ?? dayKey(now)

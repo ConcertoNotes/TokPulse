@@ -39,7 +39,7 @@
 |---|---|---|
 | macOS | `TokPulse`（单进程，AppKit + SwiftUI） | `claude auth status`（≈0.2 s，启动/配置变化时，≥10 s 节流）；`codex app-server`（仅 ChatGPT 登录时，≥5 min 缓存 + 指数退避） |
 | Windows | `TokPulse.exe`（单进程：Win32 PetWindow + WinUI 3 面板） | 同上 |
-| 两者 | — | `tokpulse-statusline`：由 Claude Code 自己在刷新状态栏时调用，用户同意后才安装；毫秒级退出 |
+| 两者 | — | `tokpulse-statusline`：由 Claude Code 自己在刷新状态栏时调用，默认安装（可逐目录关闭）；毫秒级退出 |
 
 - 无本地 HTTP 服务、无 WebView、无 Electron、无第三方 UI 框架。
 - **不保留共享 Rust 核心**：两端核心逻辑各约 1.5k 行，跨语言 FFI 会引入额外的构建链与常驻开销而没有实际复用价值。共享内容通过 `protocol/`（价格表、Schema、黄金测试样例）保证一致，两端测试断言相同的数值。
@@ -56,7 +56,7 @@ macos/
                           Billing/Settings 视图, BrandIcon
   Sources/tokpulse-statusline/  状态栏辅助程序（仅 Foundation）
   Sources/tokpulse-cli/   诊断：打印与面板相同的快照 JSON
-  Tests/                  XCTest（认证判定表、去重、增量、计价、安装/恢复、场景 A–D）
+  Tests/                  XCTest（认证判定表、去重、增量、计价、安装/恢复、Code / Desktop 分卡、默认开启策略）
   scripts/build-app.sh    产出 dist/TokPulse.app
 windows/
   src/TokPulse.Core/      C# 端口（net8.0，可在任意 OS 测试）
@@ -98,7 +98,7 @@ docs/                ARCHITECTURE / AUTH_DETECTION / QUOTA_PROVIDER / UI_DESIGN 
 |---|---|
 | macOS 菜单栏悬停面板、点击固定、Esc、外部点击关闭、多显示器 | 已实现并在本机运行 |
 | Claude Code 认证判定（8 种状态） | 已实现，单元测试覆盖判定表 |
-| Claude Code 订阅额度 | 依赖用户启用状态栏集成后由官方 `rate_limits` 提供；未启用时显示"尚无额度数据"与官方用量页入口 |
+| Claude Code 订阅额度 | 由默认开启的状态栏集成接收官方 `rate_limits`；关闭或尚未推送时显示"尚无额度数据"与官方用量页入口 |
 | Claude Desktop 额度 | 读取 Desktop 自身写入的本地百分比记录（无重置时间），并清楚标注来源与时间 |
 | Codex 订阅额度 | `codex app-server`（ChatGPT 登录时）+ 会话日志 `rate_limits`；本机为 API 模式，未能实测订阅数据 |
 | 模型专项额度 | 数据模型与 UI 动态支持任意窗口；当前官方受支持来源仅提供 5h / 7d |

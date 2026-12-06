@@ -7,9 +7,9 @@
 
 | 来源 | 受支持？ | 是否接触凭据 | 是否消耗额度 | 结论 |
 |---|---|---|---|---|
-| Claude Code status line `rate_limits.five_hour / seven_day`（`used_percentage` 0–100，`resets_at` epoch 秒） | **官方文档** | 否 | 否（随正常使用推送） | **主来源**（需用户同意安装） |
+| Claude Code status line `rate_limits.five_hour / seven_day`（`used_percentage` 0–100，`resets_at` epoch 秒） | **官方文档** | 否 | 否（随正常使用推送） | **主来源**（默认安装，可逐目录关闭） |
 | `rate_limits.spend_limit`（apps gateway） | 官方文档 | 否 | 否 | 只作为"gateway"标记，**绝不显示为订阅额度** |
-| Claude Desktop `plan-usage-history.json` | 非公开格式，但为本机官方客户端写出的非机密百分比 | 否 | 否 | 只读降级来源，明确标注来源、时间、无重置时间 |
+| Claude Desktop `plan-usage-history.json` | 非公开格式，但为本机官方客户端写出的非机密百分比 | 否 | 否 | Desktop 卡片的唯一来源；只有百分比，**没有重置时间**；明确标注来源与读数时间 |
 | `codex app-server` → `account/read`、`account/rateLimits/read` | 官方 CLI 提供给 IDE 的 JSON-RPC 接口（标为 experimental） | 否（由 Codex 自己处理认证） | 否 | Codex 主动查询来源，仅 ChatGPT 登录时调用 |
 | Codex 会话日志 `token_count.rate_limits.{primary,secondary}` | 官方客户端写出的日志 | 否 | 否 | 事件驱动补充来源；API 模式下全为 null（本机实测） |
 | `api.anthropic.com/api/oauth/usage` + Keychain OAuth token | **非公开**，需读取 token | 是 | 否 | **拒绝** |
@@ -20,7 +20,10 @@
 
 ## 2. Claude Code 状态栏集成
 
-- **默认关闭**。设置窗口中每个配置目录一行"启用…"，弹窗逐条说明会修改什么；用户点"同意并启用"后才写入。
+- **默认开启**。App 启动及检测到新的配置目录时，对每个已存在、且用户未关闭的配置目录自动安装（`StatusLineInstaller.ensureDefault`）。设置窗口中每个配置目录一个开关；关闭会原样恢复，并记入 `statusLineOptOut`，之后不再自动安装。
+- 不抢占：如果安装后其他程序（例如 Orca）或用户换掉了 TOKPULSE 的命令（状态 `replaced`），不会自动改回，只在设置里提示，可手动重新打开。
+- App 被移动后自动更新辅助程序路径；从 DMG 或被系统转移（AppTranslocation）的副本运行时不安装。
+- CLI（`tokpulse-cli`）从不自动安装。
 - 安装：
   1. 完整备份 `settings.json` 到 `TOKPULSE/backups/`；
   2. 若已有 `statusLine` 且不是 TOKPULSE 的，将原对象存入 `statusline-chain.json`；
@@ -30,24 +33,33 @@
 - 卸载：若当前命令仍是 TOKPULSE 的 → 恢复原对象（没有原对象则删除键）；若用户已自行改掉 → 不触碰其 settings，仅清理串联记录。
 - 局限（如实）：项目级 `.claude/settings.json` 自带 `statusLine` 时会覆盖用户级配置，那些项目里不会产生捕获；`rate_limits` 只在会话的首个 API 响应之后出现。
 
-## 3. 账号合并（`QuotaAggregator.claudeAccounts`）
+## 3. 账号与卡片（`QuotaAggregator.claudeAccounts`）
+
+Claude Code 与 Claude Desktop **始终分开检查、分开展示**，即使登录的是同一个账号，也不互相合并、不借用对方的数值或重置时间。
 
 | 场景 | 行为 |
 |---|---|
-| A：Code 与 Desktop 同账号（UUID 匹配，组织一致） | 合并为一张卡片，`clients=[Code, Desktop]`；每个窗口取最新观测；更早观测中尚未到期的 `resets_at` 继承给更新的观测；额度只算一次 |
+| A：Code 与 Desktop 都是官方账号 | 两张卡片 + 胶囊切换（"Code" / "Desktop"）；Code 卡片用状态栏推送，Desktop 卡片用本地记录；同一账号时 Desktop 卡片只借用脱敏邮箱和套餐标签 |
 | B：Code 为 API 模式，Desktop 官方 | Code 无额度卡片（只显示 API 模式标识 + Token/费用）；Desktop 独立卡片 |
-| C：不同官方账号 | 两张卡片 + 胶囊切换（"Code" / "Desktop"）；未匹配的账号不借用对方身份信息 |
+| C：不同官方账号 | 同 A；未可靠匹配的账号不借用对方身份信息 |
 | D：只有 Desktop | Desktop 卡片；无本地记录时显示未连接说明与官方用量页入口 |
-| 身份不可靠 | 不合并 |
+| 两者都是 API | 不显示额度区域，只显示第三方 API / 按量计费标识 |
 
-多个 Claude Code 配置目录登录同一账号 → 同一额度池，合并。
+多个 Claude Code 配置目录登录同一账号 → 同一张 Code 卡片，每个窗口取最新观测。
+
+### Claude Desktop 本地记录的局限（实测于 Desktop 18.35363.2）
+
+- 每条记录只有 `t`、`org`、`u.fh`（5 小时已用 %）、`u.sd`（每周已用 %），**没有重置时间**，所以 Desktop 卡片显示"Desktop 不记录重置时间"。
+- Desktop 只有在 24 小时内用过菜单栏 Claude 图标里的用量托盘（点"刷新"）时才每 15 分钟记一次；否则每次启动只记一条，然后在日志里写 `background poll paused: tray not opened recently`。
+- TOKPULSE 读取 `config.json` 的 `planUsageLastTrayOpenAt`（非机密时间戳）判断原因：读数超过 20 分钟时，提示"Desktop 已暂停后台记录：点菜单栏 Claude 图标 →「刷新」"或"Desktop 未运行时不会更新"。
 
 ## 4. 时效与诚实展示
 
-- 每个窗口携带 `observedAt` 与 `source`；卡片底部显示"来源 · 更新于 X 分钟前"，超过 6 小时标为琥珀色"过期"图标。
+- 每个窗口携带 `observedAt` 与 `source`；卡片底部显示"来源 · 更新于 X 分钟前"。
+- 读数是否还代表当前（`QuotaWindow.freshFor`）：5 小时及更短的窗口 30 分钟，每周窗口 3 小时。超过后数值变灰、标"X 分钟前读数"，卡片底部变琥珀色，面板底部显示"额度为 X 分钟前的读数 · 非实时"，不再显示"实时更新"。
 - 倒计时由本地时间计算（面板可见时每 30 s 刷新一次 TimelineView），不请求服务器。
 - `resets_at` 已过而尚无新观测 → 显示"等待更新"、进度条清空、**不**假设回到 100%，并且不参与健康颜色计算。
-- 健康颜色只使用 12 小时内、未过重置点的窗口；没有则灰色。
+- 健康颜色只使用未过重置点、且不超过 3 × `freshFor`（5 小时窗口 90 分钟，每周 9 小时）的窗口；没有则灰色。低额度通知只使用未变灰的读数。
 
 ## 5. 刷新策略
 

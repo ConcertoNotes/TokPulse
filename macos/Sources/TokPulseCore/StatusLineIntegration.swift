@@ -107,8 +107,8 @@ public struct StatusLineReader {
 }
 
 /// Installs / uninstalls the status line helper into a Claude Code config directory's
-/// settings.json — ONLY when the user explicitly opts in. The user's existing statusLine
-/// is preserved and chained; uninstall restores it exactly.
+/// settings.json. On by default (`ensureDefault`), switchable per directory in Settings. The
+/// user's existing statusLine is preserved and chained; uninstall restores it exactly.
 public struct StatusLineInstaller {
     public let paths: TokPulsePaths
     public let helperPath: String
@@ -120,8 +120,11 @@ public struct StatusLineInstaller {
     public enum InstallState: Equatable, Sendable {
         case notInstalled
         case installed(chained: Bool)
-        /// settings.json points at us but no chain record (or vice versa) — repairable.
+        /// settings.json points at us but no chain record — repairable.
         case inconsistent
+        /// We installed it, but another tool or the user has since replaced our command.
+        /// The default-on policy leaves it alone (no tug-of-war); Settings can re-enable it.
+        case replaced
     }
 
     public enum InstallError: Error, LocalizedError {
@@ -157,11 +160,41 @@ public struct StatusLineInstaller {
         switch (ours, chain != nil) {
         case (true, true): return .installed(chained: chain?["original"] is [String: Any])
         case (false, false): return .notInstalled
-        default: return ours ? .inconsistent : .notInstalled
+        case (true, false): return .inconsistent
+        case (false, true): return .replaced
         }
     }
 
-    /// Enables the integration. Precondition: the user explicitly agreed in the UI.
+    /// Our command is installed but points at a different helper path (the app was moved).
+    public func needsPathUpdate(configDir: URL) -> Bool {
+        guard let line = JSON.object(at: settingsURL(configDir))?["statusLine"] as? [String: Any], isOurs(line) else { return false }
+        return (line["command"] as? String) != command(for: configDir)
+    }
+
+    /// A helper inside a translocated or mounted-image copy of the app disappears later.
+    public var helperLooksStable: Bool {
+        !helperPath.contains("/AppTranslocation/") && !helperPath.hasPrefix("/Volumes/")
+    }
+
+    /// Default-on policy: install into every existing config directory that was never set up and
+    /// is not switched off by the user, and refresh a moved helper path. Directories whose command
+    /// was replaced after we installed it (`.replaced`) are left alone. Returns errors per directory.
+    @discardableResult
+    public func ensureDefault(configDirs: [URL], optedOut: Set<String>) -> [String: String] {
+        guard helperLooksStable else { return [:] }
+        var errors: [String: String] = [:]
+        for dir in configDirs where !optedOut.contains(dir.path) {
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            let st = state(configDir: dir)
+            let install = st == .notInstalled || st == .inconsistent || (st != .replaced && needsPathUpdate(configDir: dir))
+            guard install else { continue }
+            do { try self.install(configDir: dir) } catch { errors[dir.path] = error.localizedDescription }
+        }
+        return errors
+    }
+
+    /// Enables the integration (default policy or the Settings switch).
     public func install(configDir: URL) throws {
         let url = settingsURL(configDir)
         var settings: [String: Any] = [:]
@@ -175,9 +208,10 @@ public struct StatusLineInstaller {
         }
         let existing = settings["statusLine"] as? [String: Any]
         var chains = loadChains()
-        if !isOurs(existing) {
+        if !isOurs(existing) || chains[configDir.path] == nil {
+            // Fresh install, or our command without a chain record (repair: nothing to restore).
             var entry: [String: Any] = ["installedAt": Int(Date().timeIntervalSince1970)]
-            if let existing { entry["original"] = existing }
+            if let existing, !isOurs(existing) { entry["original"] = existing }
             chains[configDir.path] = entry
             try saveChains(chains)
         }

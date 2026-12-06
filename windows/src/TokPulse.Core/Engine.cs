@@ -20,6 +20,10 @@ public sealed class AppSettings
     public int RefreshIntervalMinutes { get; set; } = 5;
     public bool LowQuotaNotifications { get; set; } = true;
     public string? LastOfferedUpdateVersion { get; set; }
+    /// Claude Code config dirs where the user switched the status line integration off.
+    /// Everywhere else it is installed automatically (default on). Replaced, never mutated, so the
+    /// engine thread can read it safely.
+    public List<string> StatusLineOptOut { get; set; } = new();
     public static readonly int[] RefreshChoices = { 0, 2, 5, 15, 30 };
 
     public static AppSettings Load(string path)
@@ -62,6 +66,9 @@ public sealed class EngineWorker : IDisposable
     private readonly Dictionary<string, DateTime> _stamps = new();
     private string? _claudeExe, _codexExe;
     private bool _initialScanDone;
+    /// Only the app (Start) applies the default-on status line policy — not the CLI or tests calling Bootstrap.
+    private volatile bool _autoInstallStatusLine;
+    private volatile Dictionary<string, string> _statusLineErrors = new();
     public MonitorSnapshot? Last { get; private set; }
 
     public EngineWorker(TokPulsePaths paths, string? helperPath, AppSettings settings)
@@ -76,6 +83,7 @@ public sealed class EngineWorker : IDisposable
 
     public void Start()
     {
+        _autoInstallStatusLine = true;
         _thread.Start();
         Post(() => { Bootstrap(); StartWatching(); StartTimer(); });
     }
@@ -234,6 +242,32 @@ public sealed class EngineWorker : IDisposable
             Account = ClaudeOAuthAccount.Load(Paths.ClaudeGlobalState(dir)), ProjectOverrides = col.ProjectOverrides(dir),
             ShellOverrides = shell.OverriddenVars, Sessions = sessions,
         }), dir)).ToList();
+        EnsureStatusLines();
+    }
+
+    /// Default-on status line integration for every detected Claude Code config dir.
+    /// Idempotent: once installed this is a few reads and writes nothing.
+    private void EnsureStatusLines()
+    {
+        if (!_autoInstallStatusLine || HelperPath is null) return;
+        var optedOut = new HashSet<string>(Settings.StatusLineOptOut ?? new(), StringComparer.OrdinalIgnoreCase);
+        _statusLineErrors = new StatusLineInstaller(Paths, HelperPath).EnsureDefault(Dirs(), optedOut);
+    }
+
+    /// Last automatic-install error for a config dir, if any.
+    public string? StatusLineError(string dir) => _statusLineErrors.TryGetValue(dir, out var e) ? e : null;
+
+    /// Settings switch. Turning it off restores the original status line and remembers the choice so the
+    /// default-on policy does not reinstall it. Caller saves Settings afterwards (App.ApplySettings).
+    public void SetStatusLine(bool enabled, string dir)
+    {
+        if (HelperPath is null) return;
+        var inst = new StatusLineInstaller(Paths, HelperPath);
+        var optOut = (Settings.StatusLineOptOut ?? new()).Where(d => !string.Equals(d, dir, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (enabled) inst.Install(dir);
+        else { inst.Uninstall(dir); optOut.Add(dir); }
+        Settings.StatusLineOptOut = optOut;
+        ScheduleRecompute();
     }
 
     private void RefreshCodexLive(bool force)
@@ -310,9 +344,9 @@ public sealed class EngineWorker : IDisposable
 
         // History + forecasts; Claude Desktop's own local samples seed the history once per new sample.
         var seed = new List<UsageStore.QuotaSample>();
-        if (desktop.Identity is { } did && desktop.LatestSample?.At is { } newest && newest != _lastDesktopSeeded)
+        if (desktop.AccountId is { } desktopId && desktop.LatestSample?.At is { } newest && newest != _lastDesktopSeeded)
         {
-            seed = desktop.HistorySamples(did.AccountUuid ?? "claude-desktop").Where(s => _lastDesktopSeeded is null || s.At > _lastDesktopSeeded).ToList();
+            seed = desktop.HistorySamples(desktopId).Where(s => _lastDesktopSeeded is null || s.At > _lastDesktopSeeded).ToList();
             _lastDesktopSeeded = newest;
         }
         claudeAccounts = QuotaForecaster.Enrich(claudeAccounts, _store, seed, now);

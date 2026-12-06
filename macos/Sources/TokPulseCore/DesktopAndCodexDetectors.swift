@@ -3,9 +3,13 @@ import Foundation
 // MARK: - Claude Desktop
 
 /// Claude Desktop is detected independently from Claude Code. We read ONLY non-secret
-/// plain-text values: `lastKnownAccountUuid` from config.json and Desktop's own
-/// `plan-usage-history.json` (percent samples). The encrypted OAuth token cache, cookies and
-/// Keychain items are never touched.
+/// plain-text values: `lastKnownAccountUuid` and `planUsageLastTrayOpenAt` from config.json and
+/// Desktop's own `plan-usage-history.json` (percent samples, no reset times). The encrypted OAuth
+/// token cache, cookies and Keychain items are never touched.
+///
+/// Desktop only samples every 15 min while its menu-bar usage tray was interacted with in the
+/// last 24 h (its log: "poll requires tray open within 86400000ms"); otherwise it records one
+/// sample per launch, so the file can be hours old.
 public struct ClaudeDesktopSnapshot: Sendable, Equatable {
     public var installed: Bool
     public var accountUuid: String?
@@ -13,6 +17,13 @@ public struct ClaudeDesktopSnapshot: Sendable, Equatable {
     public var historyFileFound: Bool
     /// Every sample in Desktop's own history file (seeds the quota history curve).
     public var allSamples: [Sample] = []
+    /// Last time the user opened / refreshed Desktop's menu-bar usage tray.
+    public var lastTrayOpenAt: Date? = nil
+
+    /// Desktop keeps polling for 24 h after the tray was last used (observed in Desktop's log).
+    public static let trayPollWindow: TimeInterval = 24 * 3600
+    /// Desktop's background poll interval while active.
+    public static let pollInterval: TimeInterval = 15 * 60
 
     public struct Sample: Sendable, Equatable {
         public var at: Date
@@ -38,7 +49,17 @@ public struct ClaudeDesktopSnapshot: Sendable, Equatable {
             }.sorted { $0.at < $1.at }
         }
         return ClaudeDesktopSnapshot(installed: installed || config != nil, accountUuid: account, latestSample: all.last,
-                                     historyFileFound: fm.fileExists(atPath: historyURL.path), allSamples: all)
+                                     historyFileFound: fm.fileExists(atPath: historyURL.path), allSamples: all,
+                                     lastTrayOpenAt: config?.num("planUsageLastTrayOpenAt").flatMap(DateParse.epoch))
+    }
+
+    /// Why the local record may lag, or nil while it is fresh.
+    public func freshnessHint(now: Date = Date()) -> String? {
+        guard let s = latestSample, now.timeIntervalSince(s.at) > Self.pollInterval + 5 * 60 else { return nil }
+        if let t = lastTrayOpenAt, now.timeIntervalSince(t) < Self.trayPollWindow {
+            return "Claude Desktop 约每 15 分钟记录一次额度；Desktop 未运行时不会更新"
+        }
+        return "Claude Desktop 已暂停后台记录：点菜单栏 Claude 图标 →「刷新」，之后 24 小时内每 15 分钟更新一次"
     }
 
     public var authState: AuthState? {
@@ -55,6 +76,9 @@ public struct ClaudeDesktopSnapshot: Sendable, Equatable {
         guard accountUuid != nil else { return nil }
         return AccountIdentity(accountUuid: accountUuid, organizationUuid: latestSample?.organizationUuid)
     }
+
+    /// Panel account id of the Desktop card (never shared with a Claude Code card).
+    public var accountId: String? { identity.map { "claude-desktop:" + ($0.accountUuid ?? "local") } }
 
     /// History samples for the account id used by the aggregator (only samples of the same organisation).
     public func historySamples(accountId: String) -> [UsageStore.QuotaSample] {

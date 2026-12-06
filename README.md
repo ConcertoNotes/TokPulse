@@ -17,7 +17,7 @@
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 两套独立数据系统、进程模型、目录结构、调度 |
 | [docs/AUTH_DETECTION.md](docs/AUTH_DETECTION.md) | 8 种认证状态的判定表与证据来源 |
-| [docs/QUOTA_PROVIDER.md](docs/QUOTA_PROVIDER.md) | 额度数据源评估（采用 / 拒绝）、账号合并场景 A–D |
+| [docs/QUOTA_PROVIDER.md](docs/QUOTA_PROVIDER.md) | 额度数据源评估（采用 / 拒绝）、Claude Code 与 Desktop 分开展示 |
 | [docs/UI_DESIGN.md](docs/UI_DESIGN.md) | 交互与视觉规范、两端实现对照 |
 | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | 实测内存 / CPU / 展开耗时、准确性校验 |
 | [protocol/](protocol/) | 共享价格表、Schema、黄金样例 |
@@ -55,7 +55,7 @@ cd windows
 - 不登录、不导入账号，不读取、不上传、不持久化任何 token、Cookie、API Key、Refresh Token。
 - 不解密客户端凭据，不修改官方客户端的登录状态。
 - 本地数据库只保存小时级 Token 聚合、模型名、文件读取偏移、去重哈希，邮箱一律脱敏。
-- 状态栏集成默认关闭，需要用户确认后才启用。启用前会备份配置，原有状态栏命令保持可用，可一键恢复。
+- 状态栏集成默认开启（Claude Code 官方账号的实时额度来源），可在设置里逐目录关闭。修改前自动备份配置，原有状态栏命令会串联保留、照常运行；关闭时原样恢复。之后若其他程序换掉了 TOKPULSE 的状态栏命令，TOKPULSE 不会再抢回来。
 
 ## 许可与致谢
 

@@ -44,9 +44,10 @@ public struct StatusLineSummary: Codable, Equatable, Sendable {
 }
 
 public enum QuotaAggregator {
-    /// Builds Claude accounts from Claude Code (status line captures) and Claude Desktop
-    /// (local history). Merges only when identities reliably match (scenario A); otherwise
-    /// keeps independent account sources (scenarios B/C/D).
+    /// Builds Claude accounts from Claude Code (status line captures) and Claude Desktop (local
+    /// history). Code and Desktop are always separate cards, each read from its own source and
+    /// never mixed — even when they are logged into the same account. Several Claude Code config
+    /// directories logged into the same account are still one card (same client, same source).
     public static func claudeAccounts(code: [(result: ClaudeAuthResult, captures: [StatusLineRecord])],
                                       desktop: ClaudeDesktopSnapshot?, now: Date = Date()) -> [AccountQuota] {
         var accounts: [AccountQuota] = []
@@ -56,13 +57,14 @@ public enum QuotaAggregator {
             let latest = captures.filter { $0.configDir == dir && !$0.windows.isEmpty }.max { $0.capturedAt < $1.capturedAt }
             var notes: [String] = []
             if latest == nil {
-                notes.append("尚无额度数据：启用 Claude Code 状态栏集成后，下次 Claude Code 响应时即可获得 5 小时 / 每周额度")
+                notes.append("尚无额度数据：Claude Code 下次回复后，状态栏会推送 5 小时 / 每周额度")
             }
-            let id = identity.accountUuid ?? "claude-code:\(Redact.hash(dir))"
+            let id = "claude-code:" + (identity.accountUuid ?? Redact.hash(dir))
             if let i = accounts.firstIndex(where: { $0.identity.reliablyMatches(identity) }) {
                 // Two config dirs logged into the same account: one quota pool, keep the freshest windows.
                 accounts[i].windows = mergeWindows(accounts[i].windows, latest?.windows ?? [])
                 accounts[i].updatedAt = max(accounts[i].updatedAt ?? .distantPast, latest?.capturedAt ?? .distantPast)
+                if latest != nil { accounts[i].notes.removeAll { $0.hasPrefix("尚无额度数据") } }
             } else {
                 accounts.append(AccountQuota(id: id, family: .claude, identity: identity, clients: [.claudeCode],
                                              windows: latest?.windows ?? [], updatedAt: latest?.capturedAt, notes: notes))
@@ -70,25 +72,17 @@ public enum QuotaAggregator {
         }
         if let desktop, let did = desktop.identity, desktop.authState?.mode == .officialSubscription {
             let dWindows = desktop.windows
-            if let i = accounts.firstIndex(where: { $0.identity.reliablyMatches(did) }) {
-                // Scenario A: same account — one panel, quota counted once.
-                accounts[i].clients.append(.claudeDesktop)
-                accounts[i].windows = mergeWindows(accounts[i].windows, dWindows)
-                accounts[i].updatedAt = [accounts[i].updatedAt, desktop.latestSample?.at].compactMap { $0 }.max()
-                if !dWindows.isEmpty { accounts[i].notes.removeAll { $0.hasPrefix("尚无额度数据") } }
-            } else {
-                // Scenario B/C/D: independent Desktop account source. Borrow the masked email only when
-                // the identity reliably matches a known Claude Code login record.
-                var identity = did
-                identity.maskedEmail = code.compactMap { $0.result.accountRecord }.first { $0.reliablyMatches(did) }?.maskedEmail
-                identity.planLabel = code.compactMap { $0.result.accountRecord }.first { $0.reliablyMatches(did) }?.planLabel
-                var notes: [String] = []
-                if dWindows.isEmpty { notes.append("Claude Desktop 尚未在本地记录额度数据，可打开官方用量页面查看") }
-                else { notes.append("数据来自 Claude Desktop 的本地用量记录，不含重置时间") }
-                accounts.append(AccountQuota(id: did.accountUuid ?? "claude-desktop", family: .claude, identity: identity,
-                                             clients: [.claudeDesktop], windows: dWindows,
-                                             updatedAt: desktop.latestSample?.at, notes: notes))
-            }
+            // Borrow the masked email / plan only from a Claude Code login record whose identity reliably matches.
+            let record = code.compactMap { $0.result.accountRecord }.first { $0.reliablyMatches(did) }
+            var identity = did
+            identity.maskedEmail = record?.maskedEmail
+            identity.planLabel = record?.planLabel
+            var notes: [String] = []
+            if dWindows.isEmpty { notes.append("Claude Desktop 尚未在本地记录额度数据，可打开官方用量页面查看") }
+            else if let hint = desktop.freshnessHint(now: now) { notes.append(hint) }
+            accounts.append(AccountQuota(id: desktop.accountId ?? "claude-desktop:local", family: .claude, identity: identity,
+                                         clients: [.claudeDesktop], windows: dWindows,
+                                         updatedAt: desktop.latestSample?.at, notes: notes))
         }
         return accounts
     }
@@ -108,12 +102,12 @@ public enum QuotaAggregator {
     }
 
     /// Overall health = tightest reliable window across official accounts. API modes never
-    /// contribute (no fictional quota). Stale or post-reset values are not "reliable".
+    /// contribute (no fictional quota). Old or post-reset values are not "reliable" (`QuotaWindow.isReliable`).
     public static func health(accounts: [AccountQuota], tightest: Bool = true, now: Date = Date(),
                               warningBelow: Double = 30, criticalBelow: Double = 10) -> (HealthLevel, String?) {
         var candidates: [(QuotaWindow, AccountQuota)] = []
         for a in accounts {
-            for w in a.windows where !w.isAwaitingUpdate(now: now) && now.timeIntervalSince(w.observedAt) < 12 * 3600 {
+            for w in a.windows where w.isReliable(now: now) {
                 candidates.append((w, a))
             }
         }

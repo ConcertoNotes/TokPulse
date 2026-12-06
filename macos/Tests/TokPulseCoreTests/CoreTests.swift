@@ -254,15 +254,41 @@ final class QuotaTests: XCTestCase {
         ClaudeDesktopSnapshot(installed: true, accountUuid: uuid, latestSample: .init(at: at, organizationUuid: "org", fiveHourUsed: used, sevenDayUsed: 10), historyFileFound: true)
     }
 
-    func testScenarioA_sameAccountMergedOnce() {
+    func testScenarioA_sameAccountStillSeparateCards() {
         let accts = QuotaAggregator.claudeAccounts(code: [(codeResult("u1"), [capture(used: 30, at: now - 600, reset: now + 3600)])],
                                                    desktop: desktop("u1", used: 35, at: now - 60), now: now)
-        XCTAssertEqual(accts.count, 1)
-        XCTAssertEqual(accts[0].clients, [.claudeCode, .claudeDesktop])
-        let fh = accts[0].windows.first { $0.id == "five_hour" }!
-        XCTAssertEqual(fh.usedPercent, 35)                       // freshest value
-        XCTAssertEqual(fh.resetsAt, now + 3600)                  // reset time carried over from status line
-        XCTAssertEqual(accts[0].windows.filter { $0.id == "five_hour" }.count, 1)
+        XCTAssertEqual(accts.count, 2, "Code and Desktop are checked and shown separately, even on the same account")
+        XCTAssertEqual(accts[0].clients, [.claudeCode])
+        XCTAssertEqual(accts[1].clients, [.claudeDesktop])
+        XCTAssertNotEqual(accts[0].id, accts[1].id)
+        let code = accts[0].windows.first { $0.id == "five_hour" }!
+        XCTAssertEqual(code.usedPercent, 30)                     // Code's own reading, not Desktop's newer one
+        XCTAssertEqual(code.resetsAt, now + 3600)
+        let desk = accts[1].windows.first { $0.id == "five_hour" }!
+        XCTAssertEqual(desk.usedPercent, 35)
+        XCTAssertNil(desk.resetsAt, "Desktop's local record has no reset time; never borrowed from Code")
+        XCTAssertEqual(accts[1].identity.maskedEmail, "m***@x.com")  // label only, via reliable UUID match
+    }
+
+    func testDesktopFreshnessHint() {
+        var d = desktop("u1", used: 5, at: now - 60)
+        XCTAssertNil(d.freshnessHint(now: now))
+        d = desktop("u1", used: 5, at: now - 3600)
+        XCTAssertTrue(d.freshnessHint(now: now)!.contains("刷新"))       // tray never used → polling paused
+        d.lastTrayOpenAt = now - 2 * 3600
+        XCTAssertTrue(d.freshnessHint(now: now)!.contains("15 分钟"))    // polling active, Desktop just not running
+        d.lastTrayOpenAt = now - 25 * 3600
+        XCTAssertTrue(d.freshnessHint(now: now)!.contains("刷新"))
+        XCTAssertEqual(d.accountId, "claude-desktop:u1")
+    }
+
+    func testStaleness() {
+        let fh = QuotaWindow(id: "five_hour", label: "5h", usedPercent: 10, resetsAt: nil, windowMinutes: 300, observedAt: now - 45 * 60, source: .claudeDesktopLocalHistory)
+        XCTAssertTrue(fh.isStale(now: now))
+        XCTAssertTrue(fh.isReliable(now: now))
+        XCTAssertFalse(fh.isReliable(now: now + 60 * 60))
+        let wk = QuotaWindow(id: "seven_day", label: "7d", usedPercent: 10, resetsAt: nil, windowMinutes: 10080, observedAt: now - 45 * 60, source: .claudeDesktopLocalHistory)
+        XCTAssertFalse(wk.isStale(now: now))
     }
 
     func testScenarioB_apiCodeOfficialDesktop() {
@@ -356,6 +382,53 @@ final class StatusLineTests: XCTestCase {
         try JSON.writeAtomically(s, to: cfg.appendingPathComponent("settings.json"))
         try inst.uninstall(configDir: cfg)
         XCTAssertEqual((JSON.object(at: cfg.appendingPathComponent("settings.json"))!["statusLine"] as! [String: Any])["command"] as? String, "mine.sh")
+    }
+
+    func testDefaultOnPolicy() throws {
+        let fm = FileManager.default
+        let a = root.appendingPathComponent("a"), b = root.appendingPathComponent("b"), c = root.appendingPathComponent("c")
+        for d in [a, b, c] { try fm.createDirectory(at: d, withIntermediateDirectories: true) }
+        let orig: [String: Any] = ["type": "command", "command": "orca-statusline.sh"]
+        try JSON.writeAtomically(["statusLine": orig], to: a.appendingPathComponent("settings.json"))
+        let paths = TokPulsePaths(home: root, appSupport: root.appendingPathComponent("app"))
+        let inst = StatusLineInstaller(paths: paths, helperPath: "/Applications/TokPulse.app/Contents/MacOS/tokpulse-statusline")
+        let missing = root.appendingPathComponent("missing")
+        XCTAssertTrue(inst.ensureDefault(configDirs: [a, b, c, missing], optedOut: [c.path]).isEmpty)
+        XCTAssertEqual(inst.state(configDir: a), .installed(chained: true))   // Orca's command chained
+        XCTAssertEqual(inst.state(configDir: b), .installed(chained: false))
+        XCTAssertEqual(inst.state(configDir: c), .notInstalled)               // user switched it off
+        XCTAssertFalse(fm.fileExists(atPath: missing.path))
+
+        // Idempotent: a second pass writes nothing.
+        let m1 = try fm.attributesOfItem(atPath: a.appendingPathComponent("settings.json").path)[.modificationDate] as! Date
+        inst.ensureDefault(configDirs: [a, b], optedOut: [])
+        let m2 = try fm.attributesOfItem(atPath: a.appendingPathComponent("settings.json").path)[.modificationDate] as! Date
+        XCTAssertEqual(m1, m2)
+
+        // Another tool takes the status line back → leave it alone (no tug-of-war).
+        try JSON.writeAtomically(["statusLine": orig], to: a.appendingPathComponent("settings.json"))
+        XCTAssertEqual(inst.state(configDir: a), .replaced)
+        inst.ensureDefault(configDirs: [a], optedOut: [])
+        XCTAssertEqual((JSON.object(at: a.appendingPathComponent("settings.json"))!["statusLine"] as! [String: Any])["command"] as? String, "orca-statusline.sh")
+
+        // App moved → helper path refreshed, original chain kept.
+        let moved = StatusLineInstaller(paths: paths, helperPath: "/Users/x/Applications/TokPulse.app/Contents/MacOS/tokpulse-statusline")
+        XCTAssertTrue(moved.needsPathUpdate(configDir: b))
+        moved.ensureDefault(configDirs: [b], optedOut: [])
+        XCTAssertFalse(moved.needsPathUpdate(configDir: b))
+
+        // Our command without a chain record is repaired once, not rewritten forever.
+        var chains = JSON.object(at: paths.statusLineChainFile)!["chains"] as! [String: Any]
+        chains.removeValue(forKey: b.path)
+        try JSON.writeAtomically(["schema": "tokpulse.statusline-chain/1", "chains": chains], to: paths.statusLineChainFile)
+        XCTAssertEqual(moved.state(configDir: b), .inconsistent)
+        moved.ensureDefault(configDirs: [b], optedOut: [])
+        XCTAssertEqual(moved.state(configDir: b), .installed(chained: false))
+
+        // Translocated copies never install.
+        let trans = StatusLineInstaller(paths: paths, helperPath: "/private/var/folders/x/AppTranslocation/y/TokPulse.app/Contents/MacOS/tokpulse-statusline")
+        trans.ensureDefault(configDirs: [c], optedOut: [])
+        XCTAssertEqual(trans.state(configDir: c), .notInstalled)
     }
 
     func testRecordParsingWhitelistAndGateway() {

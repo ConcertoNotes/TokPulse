@@ -1,6 +1,7 @@
 namespace TokPulse.Core;
 
-/// Same merge rules as macOS QuotaAggregator (scenarios A–D, see docs/QUOTA_PROVIDER.md).
+/// Same rules as macOS QuotaAggregator (see docs/QUOTA_PROVIDER.md): Claude Code and Claude Desktop are
+/// always separate cards, each from its own source — never merged, even on the same account.
 public static class QuotaAggregator
 {
     public static List<AccountQuota> ClaudeAccounts(IReadOnlyList<(ClaudeAuthResult Result, List<StatusLineRecord> Captures)> code,
@@ -16,48 +17,40 @@ public static class QuotaAggregator
             if (idx >= 0)
             {
                 var a = accounts[idx];
+                // Two config dirs logged into the same account: one quota pool, keep the freshest windows.
+                var codeNotes = a.Notes.ToList();
+                if (latest is not null) codeNotes.RemoveAll(n => n.StartsWith("尚无额度数据"));
                 accounts[idx] = a with
                 {
                     Windows = MergeWindows(a.Windows, latest?.Windows ?? new()),
                     UpdatedAt = Max(a.UpdatedAt, latest?.CapturedAt),
+                    Notes = codeNotes,
                 };
             }
             else
             {
                 accounts.Add(new AccountQuota
                 {
-                    Id = identity.AccountUuid ?? $"claude-code:{Redact.Hash(dir)}", Family = ProviderFamily.Claude, Identity = identity,
+                    Id = "claude-code:" + (identity.AccountUuid ?? Redact.Hash(dir)), Family = ProviderFamily.Claude, Identity = identity,
                     Clients = new() { ClientKind.ClaudeCode }, Windows = latest?.Windows ?? new(), UpdatedAt = latest?.CapturedAt,
-                    Notes = latest is null ? new() { "尚无额度数据：启用 Claude Code 状态栏集成后，下次 Claude Code 响应时即可获得 5 小时 / 每周额度" } : new(),
+                    Notes = latest is null ? new() { "尚无额度数据：Claude Code 下次回复后，状态栏会推送 5 小时 / 每周额度" } : new(),
                 });
             }
         }
         if (desktop is { } d && d.Identity is { } did && d.AuthState?.Mode == AuthMode.OfficialSubscription)
         {
             var dw = d.Windows;
-            var idx = accounts.FindIndex(a => a.Identity.ReliablyMatches(did));
-            if (idx >= 0)
+            // Borrow the masked email / plan only from a Claude Code login record whose identity reliably matches.
+            var match = code.Select(c => c.Result.Identity ?? c.Result.RecordIdentity).FirstOrDefault(r => r is not null && r.ReliablyMatches(did));
+            var notes = new List<string>();
+            if (dw.Count == 0) notes.Add("Claude Desktop 尚未在本地记录额度数据，可打开官方用量页面查看");
+            else if (d.FreshnessHint(now) is { } hint) notes.Add(hint);
+            accounts.Add(new AccountQuota
             {
-                var a = accounts[idx];
-                var notes = a.Notes.ToList();
-                if (dw.Count > 0) notes.RemoveAll(n => n.StartsWith("尚无额度数据"));
-                accounts[idx] = a with
-                {
-                    Clients = a.Clients.Append(ClientKind.ClaudeDesktop).ToList(),
-                    Windows = MergeWindows(a.Windows, dw), UpdatedAt = Max(a.UpdatedAt, d.LatestSample?.At), Notes = notes,
-                };
-            }
-            else
-            {
-                var match = code.Select(c => c.Result.Identity ?? c.Result.RecordIdentity).FirstOrDefault(r => r is not null && r.ReliablyMatches(did));
-                accounts.Add(new AccountQuota
-                {
-                    Id = did.AccountUuid ?? "claude-desktop", Family = ProviderFamily.Claude,
-                    Identity = did with { MaskedEmail = match?.MaskedEmail, PlanLabel = match?.PlanLabel },
-                    Clients = new() { ClientKind.ClaudeDesktop }, Windows = dw, UpdatedAt = d.LatestSample?.At,
-                    Notes = new() { dw.Count == 0 ? "Claude Desktop 尚未在本地记录额度数据，可打开官方用量页面查看" : "数据来自 Claude Desktop 的本地用量记录，不含重置时间" },
-                });
-            }
+                Id = d.AccountId ?? "claude-desktop:local", Family = ProviderFamily.Claude,
+                Identity = did with { MaskedEmail = match?.MaskedEmail, PlanLabel = match?.PlanLabel },
+                Clients = new() { ClientKind.ClaudeDesktop }, Windows = dw, UpdatedAt = d.LatestSample?.At, Notes = notes,
+            });
         }
         return accounts;
     }
@@ -82,7 +75,7 @@ public static class QuotaAggregator
                                                              double warningBelow = 30, double criticalBelow = 10)
     {
         var list = accounts.ToList();
-        var candidates = list.SelectMany(a => a.Windows.Where(w => !w.IsAwaitingUpdate(now) && (now - w.ObservedAt).TotalHours < 12).Select(w => (w, a))).ToList();
+        var candidates = list.SelectMany(a => a.Windows.Where(w => w.IsReliable(now)).Select(w => (w, a))).ToList();
         if (candidates.Count == 0)
         {
             var newest = list.SelectMany(a => a.Windows).Select(w => (DateTimeOffset?)w.ObservedAt).Max();

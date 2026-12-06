@@ -123,6 +123,15 @@ public sealed record QuotaWindow
 
     /// After the reset passes with no newer observation we wait — never assume 100 %.
     public bool IsAwaitingUpdate(DateTimeOffset now) => ResetsAt is { } r && r <= now && ObservedAt < r;
+
+    /// How long a reading still describes the present: 30 min for windows of 5 h or less,
+    /// 3 h for weekly windows. Older readings are shown grey with their age.
+    [JsonIgnore] public TimeSpan FreshFor => (WindowMinutes ?? 300) <= 300 ? TimeSpan.FromMinutes(30) : TimeSpan.FromHours(3);
+
+    public bool IsStale(DateTimeOffset now) => now - ObservedAt > FreshFor;
+
+    /// Usable for the overall health colour: not past its reset and at most 3 × FreshFor old.
+    public bool IsReliable(DateTimeOffset now) => !IsAwaitingUpdate(now) && now - ObservedAt <= FreshFor * 3;
 }
 
 public sealed record QuotaPoint(DateTimeOffset At, double Used);

@@ -196,6 +196,17 @@ public struct QuotaWindow: Codable, Hashable, Sendable, Identifiable {
         if let r = resetsAt { return r <= now && observedAt < r }
         return false
     }
+
+    /// How long a reading still describes the present: 30 min for windows of 5 h or less,
+    /// 3 h for weekly windows. Older readings are shown grey with their age.
+    public var freshFor: TimeInterval { (windowMinutes ?? 300) <= 300 ? 30 * 60 : 3 * 3600 }
+
+    public func isStale(now: Date = Date()) -> Bool { now.timeIntervalSince(observedAt) > freshFor }
+
+    /// Usable for the overall health colour: not past its reset and at most 3 × `freshFor` old.
+    public func isReliable(now: Date = Date()) -> Bool {
+        !isAwaitingUpdate(now: now) && now.timeIntervalSince(observedAt) <= 3 * freshFor
+    }
 }
 
 public struct QuotaPoint: Codable, Hashable, Sendable {

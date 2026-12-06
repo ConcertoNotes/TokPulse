@@ -93,10 +93,14 @@ public static class StatusLineReader
     }
 }
 
-/// Explicit-consent installer for a Claude Code config dir's statusLine (chains & restores the original).
+/// Installer for a Claude Code config dir's statusLine (chains & restores the original). On by default
+/// (EnsureDefault), switchable per directory in Settings.
 public sealed class StatusLineInstaller
 {
-    public enum State { NotInstalled, Installed, InstalledChained, Inconsistent }
+    /// Inconsistent: our command without a chain record (repairable).
+    /// Replaced: we installed it, but another tool or the user has since replaced our command — the
+    /// default-on policy leaves it alone (no tug-of-war); Settings can re-enable it.
+    public enum State { NotInstalled, Installed, InstalledChained, Inconsistent, Replaced }
     private readonly TokPulsePaths _paths;
     private readonly string _helperPath;
 
@@ -121,8 +125,45 @@ public sealed class StatusLineInstaller
         {
             (true, true) => chain!["original"] is JsonObject ? State.InstalledChained : State.Installed,
             (true, false) => State.Inconsistent,
+            (false, true) => State.Replaced,
             _ => State.NotInstalled,
         };
+    }
+
+    /// Our command is installed but points at a different helper path (the app was moved).
+    public bool NeedsPathUpdate(string dir)
+    {
+        var line = Json.Load(SettingsPath(dir)).Obj("statusLine");
+        return IsOurs(line) && line.Str("command") != Command(dir);
+    }
+
+    /// A helper inside a temp / extraction directory disappears later.
+    public bool HelperLooksStable
+    {
+        get
+        {
+            var temp = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var helper = Path.GetFullPath(_helperPath);
+            return !helper.StartsWith(temp + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// Default-on policy: install into every existing config dir that was never set up and is not switched
+    /// off by the user, and refresh a moved helper path. Dirs whose command was replaced after we installed
+    /// it (Replaced) are left alone. Returns errors per directory.
+    public Dictionary<string, string> EnsureDefault(IEnumerable<string> configDirs, ISet<string> optedOut)
+    {
+        var errors = new Dictionary<string, string>();
+        if (!HelperLooksStable) return errors;
+        foreach (var dir in configDirs)
+        {
+            if (optedOut.Contains(dir) || !Directory.Exists(dir)) continue;
+            var st = GetState(dir);
+            var install = st is State.NotInstalled or State.Inconsistent || (st != State.Replaced && NeedsPathUpdate(dir));
+            if (!install) continue;
+            try { Install(dir); } catch (Exception e) { errors[dir] = e.Message; }
+        }
+        return errors;
     }
 
     public void Install(string dir)
@@ -137,10 +178,11 @@ public sealed class StatusLineInstaller
         }
         var existing = settings.Obj("statusLine");
         var chains = LoadChains();
-        if (!IsOurs(existing))
+        if (!IsOurs(existing) || chains.Obj(dir) is null)
         {
+            // Fresh install, or our command without a chain record (repair: nothing to restore).
             var entry = new JsonObject { ["installedAt"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds() };
-            if (existing is not null) entry["original"] = existing.DeepClone();
+            if (existing is not null && !IsOurs(existing)) entry["original"] = existing.DeepClone();
             chains[dir] = entry;
             SaveChains(chains);
         }

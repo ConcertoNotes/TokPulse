@@ -45,9 +45,9 @@ public sealed class SettingsWindow : Window
         hide.Click += (_, _) => { App.Current.SetPetHidden(!App.Current.Settings.PetHidden); hide.Content = App.Current.Settings.PetHidden ? "显示桌面宠物" : "隐藏桌面宠物（可从托盘恢复）"; };
         p.Children.Add(hide);
 
-        p.Children.Add(Section("Claude Code 状态栏集成（可选）"));
+        p.Children.Add(Section("Claude Code 状态栏集成"));
         p.Children.Add(_statusLineRows);
-        p.Children.Add(Ui.Text("启用后，Claude Code 每次刷新状态栏时把 rate_limits 的额度百分比与重置时间写入本地（只保存这几个字段）。原有状态栏命令会被完整保留并继续运行；关闭时原样恢复，修改前自动备份。", 11, secondary: true, wrap: true));
+        p.Children.Add(Ui.Text("默认开启：Claude Code 登录官方账号时，每次回复后状态栏都会推送 5 小时 / 每周额度和重置时间，TOKPULSE 只保存这几个字段。修改 settings.json 前会自动备份，原有状态栏命令会被完整保留并继续运行；关闭时原样恢复。", 11, secondary: true, wrap: true));
 
         p.Children.Add(Section("Codex"));
         p.Children.Add(Toggle("ChatGPT 登录时通过 codex app-server 按需读取额度", s.CodexLiveQuery, v => s.CodexLiveQuery = v));
@@ -101,50 +101,43 @@ public sealed class SettingsWindow : Window
     private void BuildStatusLineRows(List<string> dirs)
     {
         _statusLineRows.Children.Clear();
-        var helper = App.Current.Engine.HelperPath;
+        var engine = App.Current.Engine;
+        var helper = engine.HelperPath;
         if (helper is null) { _statusLineRows.Children.Add(Ui.Text("未找到 tokpulse-statusline.exe，无法启用。", 11, secondary: true)); return; }
         var inst = new StatusLineInstaller(App.Current.Paths, helper);
         foreach (var dir in dirs)
         {
             var state = inst.GetState(dir);
+            var error = engine.StatusLineError(dir);
+            var optedOut = (App.Current.Settings.StatusLineOptOut ?? new()).Contains(dir, StringComparer.OrdinalIgnoreCase);
             var g = new Grid();
             g.ColumnDefinitions.Add(new ColumnDefinition()); g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var info = new StackPanel();
             info.Children.Add(Ui.Text(dir, 12, FontWeights.Medium, trim: true));
-            info.Children.Add(Ui.Text(state switch
+            info.Children.Add(Ui.Text(error is not null ? $"无法自动启用：{error}" : state switch
             {
-                StatusLineInstaller.State.InstalledChained => "已启用 · 正在串联原有状态栏",
+                StatusLineInstaller.State.InstalledChained => "已启用 · 原有状态栏照常运行",
                 StatusLineInstaller.State.Installed => "已启用",
-                StatusLineInstaller.State.Inconsistent => "配置不一致，建议关闭后重新启用",
-                _ => "未启用",
-            }, 11, secondary: true));
+                StatusLineInstaller.State.Inconsistent => "已启用 · 串联记录缺失，重新打开开关可修复",
+                StatusLineInstaller.State.Replaced => "状态栏命令已被其他程序替换，打开开关可重新启用",
+                _ => optedOut ? "已关闭" : "未启用",
+            }, 11, secondary: true, wrap: true));
             g.Children.Add(info);
-            var installed = state != StatusLineInstaller.State.NotInstalled;
-            var b = new Button { Content = installed ? "关闭并恢复" : "启用…" };
-            b.Click += async (_, _) =>
+            var on = state is StatusLineInstaller.State.Installed or StatusLineInstaller.State.InstalledChained or StatusLineInstaller.State.Inconsistent;
+            var sw = new ToggleSwitch { IsOn = on, OnContent = "", OffContent = "", VerticalAlignment = VerticalAlignment.Center };
+            sw.Toggled += (_, _) =>
             {
+                if (sw.IsOn == on) return;
                 try
                 {
-                    if (installed) { inst.Uninstall(dir); _message.Text = "已恢复原状态栏配置"; }
-                    else
-                    {
-                        var dlg = new ContentDialog
-                        {
-                            XamlRoot = Content.XamlRoot, Title = "启用 Claude Code 状态栏集成？",
-                            Content = Ui.Text($"将修改 {Path.Combine(dir, "settings.json")} 中的 statusLine.command，指向 TOKPULSE 的小型辅助程序。\n" +
-                                              "• 只保存额度百分比、重置时间、认证方式标记，不保存会话内容与密钥\n• 原有状态栏命令会被保留并继续输出\n• 修改前自动备份原文件，可随时在此关闭并恢复", 12, wrap: true),
-                            PrimaryButtonText = "同意并启用", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
-                        };
-                        if (await dlg.ShowAsync() != ContentDialogResult.Primary) return;
-                        inst.Install(dir);
-                        _message.Text = $"已启用：{Path.Combine(dir, "settings.json")}（原文件已备份）";
-                    }
-                    App.Current.Engine.ScheduleRecompute();
-                    BuildStatusLineRows(dirs);
+                    engine.SetStatusLine(sw.IsOn, dir);
+                    App.Current.ApplySettings();
+                    _message.Text = sw.IsOn ? $"已启用：{Path.Combine(dir, "settings.json")}（原文件已备份）" : "已关闭并恢复原状态栏配置";
                 }
                 catch (Exception ex) { _message.Text = ex.Message; }
+                BuildStatusLineRows(dirs);
             };
-            Grid.SetColumn(b, 1); g.Children.Add(b);
+            Grid.SetColumn(sw, 1); g.Children.Add(sw);
             _statusLineRows.Children.Add(g);
         }
     }

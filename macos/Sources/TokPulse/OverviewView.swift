@@ -140,7 +140,7 @@ struct AccountCard: View {
                     UsagePageLink(family: account.family, compact: true)
                 }
                 .font(.system(size: 9.5))
-                .foregroundStyle(Freshness.of(account.updatedAt) == .stale ? Theme.color(.warning) : .secondary)
+                .foregroundStyle(account.windows.contains { $0.isStale() } ? Theme.textColor(.warning) : .secondary)
                 ForEach(account.notes, id: \.self) { NoteRow(icon: "info.circle", text: $0) }
             }
         }
@@ -156,8 +156,8 @@ struct QuotaBar: View {
     var body: some View {
         let awaiting = window.isAwaitingUpdate(now: now)
         let remaining = window.remainingPercent
-        // Older than 12 h: still shown, but grey — it no longer describes the present.
-        let stale = now.timeIntervalSince(window.observedAt) > 12 * 3600
+        // Older than `freshFor` (30 min for 5 h, 3 h for weekly): still shown, but grey with its age.
+        let stale = window.isStale(now: now)
         let level: HealthLevel = awaiting || stale ? .unknown : .forRemaining(remaining)
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
@@ -183,10 +183,10 @@ struct QuotaBar: View {
                 if let r = window.resetsAt {
                     Text(awaiting ? "已于 \(Fmt.resetClock(r, now: now)) 重置，等待新数据" : "\(Fmt.countdown(to: r, now: now)) · \(Fmt.resetClock(r, now: now))")
                 } else {
-                    Text("重置时间未知")
+                    Text(window.source == .claudeDesktopLocalHistory ? "Desktop 不记录重置时间" : "重置时间未知")
                 }
                 Spacer()
-                Text(stale ? "旧数据 · 已用 \(Int(window.usedPercent.rounded()))%" : "已用 \(Int(window.usedPercent.rounded()))%")
+                Text(stale ? "\(Fmt.relative(window.observedAt, now: now))读数 · 已用 \(Int(window.usedPercent.rounded()))%" : "已用 \(Int(window.usedPercent.rounded()))%")
             }
             .font(.system(size: 9.5)).foregroundStyle(.secondary)
             QuotaTrend(window: window, now: now)

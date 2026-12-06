@@ -193,6 +193,10 @@ struct FooterView: View {
         if expired || (!accounts.isEmpty && s.health == .unknown) { return (.warning, "额度数据待更新") }
         let age = Date().timeIntervalSince(engine.lastRefreshAt ?? s.generatedAt)
         if age > 900 { return (.warning, "数据可能已过期 · \(Fmt.relative(engine.lastRefreshAt ?? s.generatedAt))更新") }
+        // TOKPULSE itself is current, but a quota source may lag (e.g. Claude Desktop's local record).
+        if let oldest = accounts.flatMap(\.windows).filter({ $0.isStale() }).map(\.observedAt).min() {
+            return (.warning, "额度为 \(Fmt.relative(oldest))的读数 · 非实时")
+        }
         return (.ok, "已连接本地数据源 · 实时更新")
     }
 }

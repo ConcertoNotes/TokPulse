@@ -156,13 +156,36 @@ public class QuotaTests
         new("s", at, "/c", null, new StatusLineEnv(), new() { new QuotaWindow { Id = "five_hour", Label = "5h", UsedPercent = used, ResetsAt = reset, ObservedAt = at } }, false);
     ClaudeDesktopSnapshot Desk(string uuid, double used, DateTimeOffset at) => new(true, uuid, new(at, "org", used, 10), true);
 
-    [Fact] public void ScenarioA()
+    [Fact] public void ScenarioA_SameAccountStillSeparateCards()
     {
         var a = QuotaAggregator.ClaudeAccounts(new[] { (Code("u1"), new List<StatusLineRecord> { Cap(30, now.AddMinutes(-10), now.AddHours(1)) }) }, Desk("u1", 35, now.AddMinutes(-1)), now);
-        Assert.Single(a);
-        Assert.Equal(new[] { ClientKind.ClaudeCode, ClientKind.ClaudeDesktop }, a[0].Clients);
-        var fh = a[0].Windows.Single(w => w.Id == "five_hour");
-        Assert.Equal(35, fh.UsedPercent); Assert.Equal(now.AddHours(1), fh.ResetsAt);
+        Assert.Equal(2, a.Count);   // Code and Desktop are checked and shown separately, even on the same account
+        Assert.Equal(new[] { ClientKind.ClaudeCode }, a[0].Clients);
+        Assert.Equal(new[] { ClientKind.ClaudeDesktop }, a[1].Clients);
+        Assert.NotEqual(a[0].Id, a[1].Id);
+        var code = a[0].Windows.Single(w => w.Id == "five_hour");
+        Assert.Equal(30, code.UsedPercent); Assert.Equal(now.AddHours(1), code.ResetsAt);
+        var desk = a[1].Windows.Single(w => w.Id == "five_hour");
+        Assert.Equal(35, desk.UsedPercent); Assert.Null(desk.ResetsAt);   // never borrowed from Code
+        Assert.Equal("m***@x.com", a[1].Identity.MaskedEmail);
+    }
+
+    [Fact] public void DesktopFreshnessHint()
+    {
+        Assert.Null(Desk("u1", 5, now.AddMinutes(-1)).FreshnessHint(now));
+        var d = Desk("u1", 5, now.AddHours(-1));
+        Assert.Contains("刷新", d.FreshnessHint(now));                                         // tray never used → paused
+        Assert.Contains("15 分钟", (d with { LastTrayOpenAt = now.AddHours(-2) }).FreshnessHint(now));
+        Assert.Contains("刷新", (d with { LastTrayOpenAt = now.AddHours(-25) }).FreshnessHint(now));
+        Assert.Equal("claude-desktop:u1", d.AccountId);
+    }
+
+    [Fact] public void Staleness()
+    {
+        var fh = new QuotaWindow { Id = "five_hour", Label = "5h", UsedPercent = 10, WindowMinutes = 300, ObservedAt = now.AddMinutes(-45), Source = QuotaDataSource.ClaudeDesktopLocalHistory };
+        Assert.True(fh.IsStale(now)); Assert.True(fh.IsReliable(now)); Assert.False(fh.IsReliable(now.AddHours(1)));
+        var wk = fh with { Id = "seven_day", WindowMinutes = 10080 };
+        Assert.False(wk.IsStale(now));
     }
 
     [Fact] public void ScenarioBCD()
@@ -205,6 +228,47 @@ public class StatusLineTests
         var r = Json.Load(Path.Combine(cfg, "settings.json"))!;
         Assert.Equal("my.sh", r.Obj("statusLine").Str("command"));
         Assert.Equal(StatusLineInstaller.State.NotInstalled, inst.GetState(cfg));
+    }
+
+    [Fact] public void DefaultOnPolicy()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "tp-" + Guid.NewGuid());
+        string a = Path.Combine(root, "a"), b = Path.Combine(root, "b"), c = Path.Combine(root, "c"), missing = Path.Combine(root, "missing");
+        foreach (var d in new[] { a, b, c }) Directory.CreateDirectory(d);
+        const string orca = "{\"statusLine\":{\"type\":\"command\",\"command\":\"orca-statusline.sh\"}}";
+        File.WriteAllText(Path.Combine(a, "settings.json"), orca);
+        var paths = new TokPulsePaths { Home = root, AppData = Path.Combine(root, "app"), ClaudeDesktopDir = Path.Combine(root, "d"), ManagedClaudeSettings = Path.Combine(root, "m.json") };
+        // Helper outside the temp directory (a temp-dir helper is treated as unstable and never installed).
+        var inst = new StatusLineInstaller(paths, Path.Combine(Path.GetPathRoot(Path.GetFullPath(root))!, "Apps", "TokPulse", "tokpulse-statusline.exe"));
+        Assert.Empty(inst.EnsureDefault(new[] { a, b, c, missing }, new HashSet<string> { c }));
+        Assert.Equal(StatusLineInstaller.State.InstalledChained, inst.GetState(a));   // Orca's command chained
+        Assert.Equal(StatusLineInstaller.State.Installed, inst.GetState(b));
+        Assert.Equal(StatusLineInstaller.State.NotInstalled, inst.GetState(c));       // user switched it off
+        Assert.False(Directory.Exists(missing));
+
+        // Idempotent: a second pass writes nothing.
+        var m1 = File.GetLastWriteTimeUtc(Path.Combine(a, "settings.json"));
+        inst.EnsureDefault(new[] { a, b }, new HashSet<string>());
+        Assert.Equal(m1, File.GetLastWriteTimeUtc(Path.Combine(a, "settings.json")));
+
+        // Another tool takes the status line back → leave it alone.
+        File.WriteAllText(Path.Combine(a, "settings.json"), orca);
+        Assert.Equal(StatusLineInstaller.State.Replaced, inst.GetState(a));
+        inst.EnsureDefault(new[] { a }, new HashSet<string>());
+        Assert.Equal("orca-statusline.sh", Json.Load(Path.Combine(a, "settings.json")).Obj("statusLine").Str("command"));
+
+        // App moved → helper path refreshed.
+        var moved = new StatusLineInstaller(paths, Path.Combine(Path.GetPathRoot(Path.GetFullPath(root))!, "Other", "tokpulse-statusline.exe"));
+        Assert.True(moved.NeedsPathUpdate(b));
+        moved.EnsureDefault(new[] { b }, new HashSet<string>());
+        Assert.False(moved.NeedsPathUpdate(b));
+
+        // Temp-dir helper never installs.
+        var temp = new StatusLineInstaller(paths, Path.Combine(Path.GetTempPath(), "x", "tokpulse-statusline.exe"));
+        Assert.False(temp.HelperLooksStable);
+        temp.EnsureDefault(new[] { c }, new HashSet<string>());
+        Assert.Equal(StatusLineInstaller.State.NotInstalled, temp.GetState(c));
+        try { Directory.Delete(root, true); } catch { }
     }
 
     [Fact] public void RecordWhitelistAndGateway()
