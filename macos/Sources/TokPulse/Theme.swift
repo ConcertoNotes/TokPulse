@@ -46,12 +46,11 @@ struct CardBackground: ViewModifier {
                 RoundedRectangle(cornerRadius: Theme.cardCorner, style: .continuous)
                     .fill(tint.map { AnyShapeStyle(LinearGradient(colors: [$0.opacity(scheme == .dark ? 0.22 : 0.20), (scheme == .dark ? Color.white.opacity(0.06) : Color.white.opacity(0.55))],
                                                                    startPoint: .topLeading, endPoint: .bottomTrailing)) }
-                          ?? AnyShapeStyle(scheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.58)))
+                          ?? AnyShapeStyle(Color.white.opacity(scheme == .dark ? 0.10 : 0.72)))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: Theme.cardCorner, style: .continuous)
-                    .strokeBorder(LinearGradient(colors: [Color.white.opacity(scheme == .dark ? 0.20 : 0.9), Color.white.opacity(scheme == .dark ? 0.03 : 0.25)],
-                                                 startPoint: .top, endPoint: .bottom), lineWidth: 0.8)
+                    .strokeBorder(Color.white.opacity(scheme == .dark ? 0.18 : 0.92), lineWidth: 1)
             )
             .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.04), radius: 6, y: 2)
     }
@@ -59,6 +58,35 @@ struct CardBackground: ViewModifier {
 
 extension View {
     func card(tint: Color? = nil) -> some View { modifier(CardBackground(tint: tint)) }
+}
+
+struct CardDivider: View {
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        Rectangle().fill(Color.primary.opacity(0.11)).frame(height: 1 / scale)
+            .accessibilityHidden(true)
+    }
+}
+
+struct StatTile: View {
+    let title: String
+    let value: String
+    var valueSize: CGFloat = 13
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.system(size: 10)).foregroundStyle(.secondary)
+            Text(value).font(.system(size: valueSize, weight: .semibold, design: .rounded))
+                .lineLimit(1).minimumScaleFactor(0.65)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(shape.fill(Color.white.opacity(scheme == .dark ? 0.08 : 0.78)))
+        .overlay(shape.strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
+    }
 }
 
 enum Fmt {

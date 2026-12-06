@@ -211,7 +211,8 @@ public struct UsageQuery: Sendable {
         // Fill every day of the month up to today so the chart has a stable x axis.
         var list: [DayUsage] = []
         var d = start
-        let last = min(end, calendar.startOfDay(for: now).addingTimeInterval(86400))
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now
+        let last = min(end, tomorrow)
         while d < last {
             let key = df.string(from: d)
             let v = days[key] ?? (TokenCounts(), 0)

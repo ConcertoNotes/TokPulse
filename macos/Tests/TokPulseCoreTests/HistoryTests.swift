@@ -92,6 +92,17 @@ final class AlertTests: XCTestCase {
 }
 
 final class RangeTests: XCTestCase {
+    func testMonthlyChartStopsAtTodayWhenDaylightSavingStarts() throws {
+        let store = try UsageStore(inMemory: ())
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let noon = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: 8, hour: 12)))
+        let query = UsageQuery(store: store, pricing: .bundled, calendar: calendar)
+        let bill = query.billing(family: .claude, month: "2026-03", now: noon)
+        XCTAssertEqual(bill.days.count, 8)
+        XCTAssertEqual(bill.days.last?.day, "2026-03-08")
+    }
+
     func testHourlyAndDailyBucketsZeroFilled() throws {
         let store = try UsageStore(inMemory: ())
         var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!

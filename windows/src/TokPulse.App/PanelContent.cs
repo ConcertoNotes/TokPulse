@@ -206,6 +206,7 @@ public sealed class PanelContent
         head.Children.Add(new FontIcon { Glyph = glyph, FontSize = 12, Foreground = c is { } cc ? Ui.Brush(cc) : null });
         head.Children.Add(Ui.Text(title, 12.5, FontWeights.SemiBold, color: c));
         p.Children.Add(head);
+        p.Children.Add(Ui.CardDivider());
         p.Children.Add(Ui.Text(text, 10.5, secondary: true, wrap: true));
         if (link is { } l) p.Children.Add(Ui.UsageLink(l));
         return Ui.Card(p, 11, level == HealthLevel.Unknown ? null : Ui.Health(level));
@@ -249,7 +250,12 @@ public sealed class PanelContent
         }
         else
         {
-            foreach (var w in acc.Windows) p.Children.Add(QuotaBar(w, now));
+            for (int i = 0; i < acc.Windows.Count; i++)
+            {
+                if (i > 0) p.Children.Add(Ui.CardDivider());
+                p.Children.Add(QuotaBar(acc.Windows[i], now));
+            }
+            p.Children.Add(Ui.CardDivider());
             var fresh = EnumText.FreshnessOf(acc.UpdatedAt, now);
             var src = string.Join(" + ", acc.Windows.Select(w => w.Source.Label()).Distinct());
             var foot = new Grid();
@@ -358,23 +364,18 @@ public sealed class PanelContent
         var p = new StackPanel { Spacing = 7 };
         p.Children.Add(Ui.Text("今日本机 Token 消耗", 11, secondary: true));
         p.Children.Add(Ui.Text(Ui.Tokens(u.Today.Total), 24, FontWeights.SemiBold, color: Ui.Coral));
-        var two = new Grid();
+        var two = new Grid { ColumnSpacing = 6 };
         two.ColumnDefinitions.Add(new ColumnDefinition()); two.ColumnDefinitions.Add(new ColumnDefinition());
-        var c1 = new StackPanel { Spacing = 2 };
-        c1.Children.Add(Ui.Text("API 等值费用", 10.5, secondary: true));
-        c1.Children.Add(Ui.Text(Ui.Usd(u.TodayCostUSD), 16, FontWeights.SemiBold));
-        two.Children.Add(c1);
-        var c2 = new StackPanel { Spacing = 2 };
-        c2.Children.Add(Ui.Text("输入缓存命中率", 10.5, secondary: true));
-        c2.Children.Add(Ui.Text(u.Today.CacheHitRate is { } hr ? $"{hr * 100:0.0}%" : "—", 16, FontWeights.SemiBold));
-        Grid.SetColumn(c2, 1); two.Children.Add(c2);
+        two.Children.Add(Ui.StatTile("API 等值费用", Ui.Usd(u.TodayCostUSD), 16));
+        var cache = Ui.StatTile("输入缓存命中率", u.Today.CacheHitRate is { } hr ? $"{hr * 100:0.0}%" : "—", 16);
+        Grid.SetColumn(cache, 1); two.Children.Add(cache);
         p.Children.Add(two);
-        p.Children.Add(new Rectangle { Height = 0.8, Fill = Ui.Brush(Ui.Fill(0.08)), Margin = new Thickness(0, 2, 0, 2) });
+        p.Children.Add(Ui.CardDivider());
         foreach (var (k, v) in new[] { ("输入 Tokens", u.Today.Input), ("缓存读取", u.Today.CacheRead), ("缓存写入", u.Today.CacheWrite), ("输出 Tokens", u.Today.Output) })
             p.Children.Add(KV(k, Ui.TokensPrecise(v)));
         if (u.TodayByModel.Count > 0)
         {
-            p.Children.Add(new Rectangle { Height = 0.8, Fill = Ui.Brush(Ui.Fill(0.08)), Margin = new Thickness(0, 2, 0, 2) });
+            p.Children.Add(Ui.CardDivider());
             p.Children.Add(Ui.Text("模型分布", 10.5, secondary: true));
             foreach (var m in u.TodayByModel.Take(2))
             {
@@ -441,7 +442,12 @@ public sealed class PanelContent
         if (_loadedKey != key)
         {
             _loadedKey = key;
-            App.Current.Engine.Billing(Family, _month, (b, h) => App.Current.RunOnUI(() => { _bill = b; _history = h; Rebuild(); }));
+            _bill = null;
+            App.Current.Engine.Billing(Family, _month, (b, h) => App.Current.RunOnUI(() =>
+            {
+                if (_loadedKey != key) return;
+                _bill = b; _history = h; Rebuild();
+            }));
         }
 
         // Month hero (warm tinted card)
@@ -460,58 +466,24 @@ public sealed class PanelContent
         for (int i = 0; i < cells.Length; i++)
         {
             tiles.ColumnDefinitions.Add(new ColumnDefinition());
-            var s = new StackPanel { Spacing = 2 };
-            s.Children.Add(Ui.Text(cells[i].Item1, 10, secondary: true));
-            s.Children.Add(Ui.Text(cells[i].Item2, 13, FontWeights.Bold));
-            var tile = new Border { CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 6, 8, 6), Child = s,
-                                    Background = Ui.Brush(Ui.Dark ? Color.FromArgb(20, 255, 255, 255) : Color.FromArgb(180, 255, 255, 255)) };
+            var tile = Ui.StatTile(cells[i].Item1, cells[i].Item2);
             Grid.SetColumn(tile, i); tiles.Children.Add(tile);
         }
         hero.Children.Add(tiles);
         hero.Children.Add(Ui.Text($"按 API 标价折算 · {Ui.Tokens(_bill?.Tokens.Total ?? 0)} tokens", 10.5, secondary: true));
         _body.Children.Add(Ui.Card(hero, 12, Ui.Coral));
 
-        // Daily chart: plain rectangles, built only while visible; right axis labels like the macOS chart.
         var days = _bill?.Days ?? new();
         int dim = DateTime.DaysInMonth(int.Parse(_month[..4]), int.Parse(_month[5..]));
-        var max = Math.Max(1, Math.Ceiling((days.Count == 0 ? 0 : days.Max(d => d.CostUSD)) / 50) * 50);
-        var chart = new Grid { Height = 84, ColumnSpacing = 6 };
-        chart.ColumnDefinitions.Add(new ColumnDefinition()); chart.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var bars = new Grid { ColumnSpacing = 2 };
-        for (int i = 0; i < dim; i++)
-        {
-            bars.ColumnDefinitions.Add(new ColumnDefinition());
-            var d = i < days.Count ? days[i] : null;
-            if (d is null || d.CostUSD <= 0) continue;
-            var bar = new Border { VerticalAlignment = VerticalAlignment.Bottom, CornerRadius = new CornerRadius(2, 2, 0, 0), Width = 5,
-                                   Background = Ui.Gradient(Color.FromArgb(220, 222, 118, 88), Color.FromArgb(115, 222, 118, 88), vertical: true),
-                                   Height = Math.Max(2, 80 * d.CostUSD / max) };
-            ToolTipService.SetToolTip(bar, $"{Ui.DayLabel(d.Day)}  {Ui.Usd(d.CostUSD)} · {Ui.Tokens(d.Tokens.Total)}");
-            Grid.SetColumn(bar, i); bars.Children.Add(bar);
-        }
-        chart.Children.Add(bars);
-        var axis = new Grid();
-        axis.RowDefinitions.Add(new RowDefinition()); axis.RowDefinitions.Add(new RowDefinition()); axis.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        axis.Children.Add(Ui.Text($"${max:0}", 9.5, secondary: true));
-        var mid = Ui.Text($"${max / 2:0}", 9.5, secondary: true); Grid.SetRow(mid, 1); axis.Children.Add(mid);
-        var zero = Ui.Text("$0", 9.5, secondary: true); Grid.SetRow(zero, 2); axis.Children.Add(zero);
-        Grid.SetColumn(axis, 1); chart.Children.Add(axis);
-        var xs = new Grid();
-        foreach (var dday in new[] { 1, 8, 15, 22, 29 }.Where(x => x <= dim))
-        {
-            xs.Children.Add(new TextBlock { Text = $"{dday}日", FontSize = 9.5, Opacity = 0.6, HorizontalAlignment = HorizontalAlignment.Left,
-                                           Margin = new Thickness((dday - 1) * (320 - 24 - 24 - 30) / (double)dim, 0, 0, 0) });
-        }
-        var chartCard = new StackPanel { Spacing = 6 };
-        chartCard.Children.Add(Ui.Text("每日花费", 12.5, FontWeights.SemiBold));
-        chartCard.Children.Add(chart);
-        chartCard.Children.Add(xs);
-        _body.Children.Add(Ui.Card(chartCard, 12));
+        var points = days.Select(d => new CostPoint(int.Parse(d.Day.AsSpan(8)) - 1, Ui.DayLabel(d.Day), d.CostUSD)).ToArray();
+        var ticks = new[] { 1, 8, 15, 22, dim }.Select(day => (day - 1, $"{day}日"));
+        _body.Children.Add(CostChart("每日花费", points, dim, ticks));
 
         // Daily detail (collapsible, 4 rows by default)
         var active = days.Where(d => d.Tokens.Total > 0).Reverse().ToList();
         var detail = new StackPanel { Spacing = 2 };
         detail.Children.Add(Ui.Text("每日明细", 12.5, FontWeights.SemiBold));
+        detail.Children.Add(Ui.CardDivider());
         int idx = 0;
         foreach (var d in _expanded ? active : active.Take(4).ToList())
         {
@@ -536,6 +508,7 @@ public sealed class PanelContent
         // Monthly summary (3 rows, selected month highlighted)
         var hist = new StackPanel { Spacing = 2 };
         hist.Children.Add(Ui.Text("每月汇总", 12.5, FontWeights.SemiBold));
+        hist.Children.Add(Ui.CardDivider());
         foreach (var m in _history.Take(3))
         {
             var on = m.Month == _month;
@@ -576,11 +549,17 @@ public sealed class PanelContent
                 _body.Children.Add(Ui.Card(pick, 10));
                 break;
         }
-        var key = $"{Family}:{_range}:{from:O}:{g}";
+        var customEnd = _range == BillRange.Custom ? _customTo.Date : (DateTime?)null;
+        var key = $"{Family}:{_range}:{from:O}:{g}:{customEnd:O}";
         if (_reportKey != key)
         {
             _reportKey = key;
-            App.Current.Engine.Range(Family, from, to, g, r => App.Current.RunOnUI(() => { _report = r; Rebuild(); }));
+            _report = null;
+            App.Current.Engine.Range(Family, from, to, g, r => App.Current.RunOnUI(() =>
+            {
+                if (_reportKey != key) return;
+                _report = r; Rebuild();
+            }));
         }
         var rep = _report;
         bool hourly = rep?.Granularity == UsageGranularity.Hour;
@@ -596,11 +575,7 @@ public sealed class PanelContent
         for (int i = 0; i < cells.Length; i++)
         {
             tiles.ColumnDefinitions.Add(new ColumnDefinition());
-            var s = new StackPanel { Spacing = 2 };
-            s.Children.Add(Ui.Text(cells[i].Item1, 10, secondary: true));
-            s.Children.Add(Ui.Text(cells[i].Item2, 13, FontWeights.Bold, trim: true));
-            var tile = new Border { CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 6, 8, 6), Child = s,
-                                    Background = Ui.Brush(Ui.Dark ? Color.FromArgb(20, 255, 255, 255) : Color.FromArgb(180, 255, 255, 255)) };
+            var tile = Ui.StatTile(cells[i].Item1, cells[i].Item2);
             Grid.SetColumn(tile, i); tiles.Children.Add(tile);
         }
         hero.Children.Add(tiles);
@@ -608,28 +583,22 @@ public sealed class PanelContent
         _body.Children.Add(Ui.Card(hero, 12, Ui.Coral));
 
         var buckets = rep?.Buckets ?? new();
-        var max = Math.Max(0.01, buckets.Count == 0 ? 0 : buckets.Max(b => b.CostUSD));
-        var bars = new Grid { Height = 84, ColumnSpacing = buckets.Count > 40 ? 1 : 2 };
-        for (int i = 0; i < buckets.Count; i++)
+        var points = buckets.Select((b, i) => new CostPoint(i,
+            hourly ? $"{b.Start.ToLocalTime():M/d HH}:00" : Ui.DayLabel(b.Key), b.CostUSD)).ToArray();
+        var ticks = Enumerable.Empty<(int, string)>();
+        if (buckets.Count > 0)
         {
-            bars.ColumnDefinitions.Add(new ColumnDefinition());
-            var bk = buckets[i];
-            if (bk.CostUSD <= 0) continue;
-            var bar = new Border { VerticalAlignment = VerticalAlignment.Bottom, CornerRadius = new CornerRadius(2, 2, 0, 0),
-                                   Background = Ui.Gradient(Color.FromArgb(220, 222, 118, 88), Color.FromArgb(115, 222, 118, 88), vertical: true),
-                                   Height = Math.Max(2, 80 * bk.CostUSD / max) };
-            ToolTipService.SetToolTip(bar, $"{(hourly ? HourLabel(bk.Start) : Ui.DayLabel(bk.Key))}  {Ui.Usd(bk.CostUSD)} · {Ui.Tokens(bk.Tokens.Total)}");
-            Grid.SetColumn(bar, i); bars.Children.Add(bar);
+            int last = buckets.Count - 1;
+            ticks = new[] { 0, last / 3, last * 2 / 3, last }.Distinct().Select(i =>
+                (i, buckets[i].Start.ToLocalTime().ToString(hourly ? "H时" : "M/d", CultureInfo.InvariantCulture)));
         }
-        var chartCard = new StackPanel { Spacing = 6 };
-        chartCard.Children.Add(Ui.Text($"{(hourly ? "每小时花费" : "每日花费")} · 峰值 {Ui.Usd(max)}", 12.5, FontWeights.SemiBold));
-        chartCard.Children.Add(bars);
-        _body.Children.Add(Ui.Card(chartCard, 12));
+        _body.Children.Add(CostChart(hourly ? "每小时花费" : "每日花费", points, buckets.Count, ticks));
 
         if (rep is { ByModel.Count: > 0 })
         {
             var mp = new StackPanel { Spacing = 5 };
             mp.Children.Add(Ui.Text("模型分布", 12.5, FontWeights.SemiBold));
+            mp.Children.Add(Ui.CardDivider());
             var totalTokens = Math.Max(1, rep.ByModel.Sum(m => m.Tokens.Total));
             foreach (var m in rep.ByModel.Take(3))
             {
@@ -647,6 +616,7 @@ public sealed class PanelContent
         var active = buckets.Where(b => b.Tokens.Total > 0).Reverse().ToList();
         var detail = new StackPanel { Spacing = 2 };
         detail.Children.Add(Ui.Text(hourly ? "时段明细" : "每日明细", 12.5, FontWeights.SemiBold));
+        detail.Children.Add(Ui.CardDivider());
         int idx = 0;
         foreach (var bk in _expanded ? active : active.Take(4).ToList())
         {
@@ -663,6 +633,69 @@ public sealed class PanelContent
             detail.Children.Add(Ui.Plain(Ui.Text(_expanded ? "收起明细 ⌃" : $"展开全部 {active.Count} 项 ⌄", 10.5, FontWeights.Medium, color: Ui.CoralDeep, center: true),
                                          () => { _expanded = !_expanded; Rebuild(); }));
         _body.Children.Add(Ui.Card(detail, 12));
+    }
+
+    private sealed record CostPoint(int Slot, string Label, double Cost);
+
+    private static Border CostChart(string title, IReadOnlyList<CostPoint> points, int slotCount, IEnumerable<(int Slot, string Label)> ticks)
+    {
+        const double plotHeight = 76, edgePadding = 15;
+        int slots = Math.Max(1, slotCount);
+        double max = Math.Max(0.02, points.Select(p => p.Cost).DefaultIfEmpty(0).Max());
+        var chart = new Grid { ColumnSpacing = 6, RowSpacing = 4 };
+        chart.ColumnDefinitions.Add(new ColumnDefinition());
+        chart.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        chart.RowDefinitions.Add(new RowDefinition { Height = new GridLength(plotHeight) });
+        chart.RowDefinitions.Add(new RowDefinition { Height = new GridLength(14) });
+
+        var bars = new Grid { Margin = new Thickness(edgePadding, 0, edgePadding, 0) };
+        for (int i = 0; i < slots; i++) bars.ColumnDefinitions.Add(new ColumnDefinition());
+        var fill = Ui.Gradient(Color.FromArgb(220, 222, 118, 88), Color.FromArgb(115, 222, 118, 88), vertical: true);
+        foreach (var point in points.Where(p => p.Cost > 0))
+        {
+            var cell = new Grid { Background = Ui.Brush(Colors.Transparent) };
+            cell.Children.Add(new Border
+            {
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom,
+                MaxWidth = 5, Width = Math.Min(5, 170.0 / slots), Height = Math.Max(1, plotHeight * point.Cost / max),
+                CornerRadius = new CornerRadius(2, 2, 0, 0), Background = fill,
+            });
+            ToolTipService.SetToolTip(cell, $"{point.Label}  {Ui.Usd(point.Cost)}");
+            Grid.SetColumn(cell, point.Slot);
+            bars.Children.Add(cell);
+        }
+        chart.Children.Add(bars);
+
+        var axis = new Grid();
+        foreach (var (value, alignment) in new[] { (max, VerticalAlignment.Top), (max / 2, VerticalAlignment.Center), (0d, VerticalAlignment.Bottom) })
+        {
+            var label = Ui.Text($"${value:0.##}", 9.5, secondary: true);
+            label.VerticalAlignment = alignment;
+            axis.Children.Add(label);
+        }
+        Grid.SetColumn(axis, 1);
+        chart.Children.Add(axis);
+
+        var strip = new Canvas();
+        var labels = ticks.Select(t => (t.Slot, Text: Ui.Text(t.Label, 9.5, secondary: true))).ToArray();
+        foreach (var label in labels) strip.Children.Add(label.Text);
+        strip.SizeChanged += (_, e) =>
+        {
+            double width = Math.Max(0, e.NewSize.Width - 2 * edgePadding);
+            foreach (var (slot, label) in labels)
+            {
+                label.Measure(new Windows.Foundation.Size(double.PositiveInfinity, 14));
+                Canvas.SetLeft(label, edgePadding + (slot + 0.5) * width / slots - label.DesiredSize.Width / 2);
+            }
+        };
+        Grid.SetRow(strip, 1);
+        chart.Children.Add(strip);
+
+        var card = new StackPanel { Spacing = 6 };
+        card.Children.Add(Ui.Text(title, 12.5, FontWeights.SemiBold));
+        card.Children.Add(Ui.CardDivider());
+        card.Children.Add(chart);
+        return Ui.Card(card);
     }
 
     private void Shift(int by)

@@ -27,6 +27,7 @@ public partial class App : Application
     public static new App Current => (App)Application.Current;
     public EngineWorker Engine => _engine;
     public TokPulsePaths Paths => _paths;
+    internal UpdateController Updates { get; private set; } = null!;
 
     public App() => InitializeComponent();
 
@@ -65,6 +66,8 @@ public partial class App : Application
         NetworkChange.NetworkAvailabilityChanged += (_, e) => _engine.Online = e.IsAvailable;
         _engine.Online = NetworkInterface.GetIsNetworkAvailable();
         _engine.Start();
+        Updates = new UpdateController(_ui);
+        Updates.Start();
     }
 
     private bool _notificationsReady;
@@ -106,6 +109,7 @@ public partial class App : Application
         {
             case "refresh": ManualRefresh(); break;
             case "settings": OpenSettings(); break;
+            case "update": _ = Updates.CheckAsync(manual: true); break;
             case "hide": SetPetHidden(true); break;
             case "quit": Quit(); break;
         }
@@ -157,6 +161,7 @@ public partial class App : Application
 
     public void Quit()
     {
+        Updates.Stop();
         if (_notificationsReady) try { AppNotificationManager.Default.Unregister(); } catch { }
         _tray.Dispose();
         _pet.Dispose();

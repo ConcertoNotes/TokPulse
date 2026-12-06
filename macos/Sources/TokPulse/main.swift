@@ -9,15 +9,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusController: StatusItemController!
     private var settingsController: SettingsWindowController!
     private let pathMonitor = NWPathMonitor()
+    private let updates = UpdateController()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)   // no Dock icon
         let helper = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("tokpulse-statusline").path
         engine = MonitorEngine(helperPath: helper.flatMap { FileManager.default.isExecutableFile(atPath: $0) ? $0 : nil })
-        settingsController = SettingsWindowController(engine: engine)
-        statusController = StatusItemController(engine: engine, openSettings: { [weak self] in self?.settingsController.show() })
+        settingsController = SettingsWindowController(engine: engine, updates: updates)
+        statusController = StatusItemController(engine: engine, openSettings: { [weak self] in self?.settingsController.show() },
+                                                checkForUpdates: { [weak self] in self?.updates.checkManually() })
         engine.alertHandler = { Notifier.post($0) }
         engine.start()
+        updates.start()
 
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in

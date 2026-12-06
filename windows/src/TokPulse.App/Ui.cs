@@ -67,16 +67,30 @@ internal static class Ui
         return t;
     }
 
-    /// White frosted card with a hairline top highlight (no nested acrylic). Optional warm tint.
+    /// White frosted card with a light outline and optional warm tint.
     public static Border Card(UIElement child, double padding = 12, Color? tint = null) => new()
     {
         Child = child, Padding = new Thickness(padding), CornerRadius = new CornerRadius(14),
         Background = tint is { } t
             ? Gradient(Color.FromArgb((byte)(Dark ? 56 : 52), t.R, t.G, t.B), Dark ? Color.FromArgb(16, 255, 255, 255) : Color.FromArgb(140, 255, 255, 255))
-            : Brush(Dark ? Color.FromArgb(20, 255, 255, 255) : Color.FromArgb(150, 255, 255, 255)),
-        BorderThickness = new Thickness(0.8),
-        BorderBrush = Gradient(Color.FromArgb((byte)(Dark ? 46 : 200), 255, 255, 255), Color.FromArgb(5, 255, 255, 255), vertical: true),
+            : Brush(Dark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(184, 255, 255, 255)),
+        BorderThickness = new Thickness(1),
+        BorderBrush = Brush(Color.FromArgb((byte)(Dark ? 46 : 235), 255, 255, 255)),
     };
+
+    public static Rectangle CardDivider() => new() { Height = 1, Fill = Brush(Fill(0.11)) };
+
+    public static Border StatTile(string title, string value, double valueSize = 13)
+    {
+        var content = new StackPanel { Spacing = 2 };
+        content.Children.Add(Text(title, 10, secondary: true));
+        content.Children.Add(Text(value, valueSize, FontWeights.SemiBold, trim: true));
+        return new Border
+        {
+            Child = content, CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 6, 8, 6),
+            Background = Brush(Surface(0.78)), BorderThickness = new Thickness(1), BorderBrush = Brush(Fill(0.07)),
+        };
+    }
 
     public static Ellipse Dot(Color c, double size) => new() { Width = size, Height = size, Fill = Brush(c), VerticalAlignment = VerticalAlignment.Center };
 

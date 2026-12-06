@@ -19,6 +19,7 @@ public sealed class AppSettings
     /// Background refresh for Codex app-server + local file checks; 0 = manual only.
     public int RefreshIntervalMinutes { get; set; } = 5;
     public bool LowQuotaNotifications { get; set; } = true;
+    public string? LastOfferedUpdateVersion { get; set; }
     public static readonly int[] RefreshChoices = { 0, 2, 5, 15, 30 };
 
     public static AppSettings Load(string path)

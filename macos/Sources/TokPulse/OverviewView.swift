@@ -119,16 +119,20 @@ struct AccountCard: View {
                 }
                 Spacer(minLength: 0)
             }
+            CardDivider()
             if account.windows.isEmpty {
                 ForEach(account.notes, id: \.self) { NoteRow(icon: "info.circle", text: $0) }
                 UsagePageLink(family: account.family)
             } else {
                 TimelineView(.periodic(from: .now, by: 30)) { ctx in
-                    VStack(spacing: 9) {
-                        ForEach(account.windows) { w in QuotaBar(window: w, now: ctx.date) }
+                    VStack(spacing: 7) {
+                        ForEach(Array(account.windows.enumerated()), id: \.element.id) { index, window in
+                            if index > 0 { CardDivider() }
+                            QuotaBar(window: window, now: ctx.date)
+                        }
                     }
                 }
-                Divider().opacity(0.5)
+                CardDivider()
                 HStack(spacing: 4) {
                     let sources = Set(account.windows.map(\.source.label)).sorted().joined(separator: " + ")
                     Text("\(sources) · 更新于 \(Fmt.relative(account.updatedAt))")
@@ -265,14 +269,14 @@ struct ApiModeCard: View {
     let info: ApiModeInfo
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 7) {
-                ToolIcon(family: info.client.family, size: 22)
+        HStack(spacing: 8) {
+            ToolIcon(family: info.client.family, size: 24)
+            VStack(alignment: .leading, spacing: 3) {
                 Text(info.mode == .cloudProvider ? info.label : info.mode.label).font(.system(size: 12.5, weight: .semibold))
-                Spacer()
-                Circle().fill(Theme.color(.ok)).frame(width: 7, height: 7)
+                Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
             }
-            Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            Spacer(minLength: 0)
+            Circle().fill(Theme.color(.ok)).frame(width: 7, height: 7)
         }
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -300,19 +304,11 @@ struct UsageCard: View {
                 .font(.system(size: 24, weight: .semibold, design: .rounded))
                 .foregroundStyle(Theme.coral)
                 .contentTransition(.numericText())
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("API 等值费用").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    Text(Fmt.usd(usage.todayCostUSD)).font(.system(size: 16, weight: .semibold, design: .rounded))
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("输入缓存命中率").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    Text(Fmt.percent(usage.today.cacheHitRate)).font(.system(size: 16, weight: .semibold, design: .rounded))
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 6) {
+                StatTile(title: "API 等值费用", value: Fmt.usd(usage.todayCostUSD), valueSize: 16)
+                StatTile(title: "输入缓存命中率", value: Fmt.percent(usage.today.cacheHitRate), valueSize: 16)
             }
-            Divider().opacity(0.5)
+            CardDivider()
             VStack(spacing: 5) {
                 KV("输入 Tokens", Fmt.tokensPrecise(usage.today.input))
                 KV("缓存读取", Fmt.tokensPrecise(usage.today.cacheRead))
@@ -320,7 +316,7 @@ struct UsageCard: View {
                 KV("输出 Tokens", Fmt.tokensPrecise(usage.today.output))
             }
             if !usage.todayByModel.isEmpty {
-                Divider().opacity(0.5)
+                CardDivider()
                 VStack(alignment: .leading, spacing: 5) {
                     Text("模型分布").font(.system(size: 10.5)).foregroundStyle(.secondary)
                     ForEach(usage.todayByModel.prefix(2)) { m in

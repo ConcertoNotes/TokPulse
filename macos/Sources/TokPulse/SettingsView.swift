@@ -7,7 +7,11 @@ import TokPulseCore
 final class SettingsWindowController {
     private var window: NSWindow?
     private let engine: MonitorEngine
-    init(engine: MonitorEngine) { self.engine = engine }
+    private let updates: UpdateController
+    init(engine: MonitorEngine, updates: UpdateController) {
+        self.engine = engine
+        self.updates = updates
+    }
 
     func show() {
         if window == nil {
@@ -20,7 +24,7 @@ final class SettingsWindowController {
             window = w
         }
         // Rebuild content each time; the window holds nothing while closed.
-        window?.contentView = NSHostingView(rootView: SettingsView(engine: engine))
+        window?.contentView = NSHostingView(rootView: SettingsView(engine: engine, updates: updates))
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
@@ -28,6 +32,7 @@ final class SettingsWindowController {
 
 struct SettingsView: View {
     @Bindable var engine: MonitorEngine
+    let updates: UpdateController
     @State private var dirs: [URL] = []
     @State private var pendingInstall: URL?
     @State private var message: String?
@@ -69,6 +74,12 @@ struct SettingsView: View {
                 Text("仅在检测到 ChatGPT 登录时启动，最多每 5 分钟一次，失败后指数退避；API 模式下从不调用。").font(.caption).foregroundStyle(.secondary)
             }
             Section("通用") {
+                HStack {
+                    Text("当前版本 \(updates.installedVersion ?? "—")")
+                    Spacer()
+                    Button(updates.isChecking ? "正在检查…" : "检查更新…", action: updates.checkManually)
+                        .disabled(updates.isChecking)
+                }
                 Toggle("登录时启动", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, on in
                         do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }

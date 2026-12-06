@@ -7,6 +7,12 @@
 
 产品 logo 源文件为 `public/logo.png`，修改后运行 `swift scripts/make-brand-assets.swift` 重新生成全部图标。
 
+## 下载和更新
+
+在 [GitHub Releases](https://github.com/ConcertoNotes/TokPulse/releases/latest) 下载 Mac 通用 DMG（Apple 芯片和 Intel）、Windows x64 安装程序或便携 ZIP。Mac 安装包采用临时签名，Windows 安装程序未签名。
+
+应用启动后会自动检查更新。也可以在「设置 → 通用」或右键菜单选择「检查更新」。发现新版时会询问是否下载，确认后在浏览器打开对应的安装包。仓库为私有仓库，检查更新前请安装 GitHub CLI 并运行 `gh auth login`，使用有权访问该仓库的账号。浏览器下载也需要登录有权限的 GitHub 账号。
+
 | 文档 | 内容 |
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 两套独立数据系统、进程模型、目录结构、调度 |
@@ -18,12 +24,13 @@
 
 ## 构建
 
-### macOS 14+（Xcode 16+ / Swift 5.10+）
+### macOS 14+（构建需要 Xcode 26 或更新版本）
 
 ```bash
 cd macos
-swift test                       # 30 个单元测试
+swift test
 ./scripts/build-app.sh           # → macos/dist/TokPulse.app
+./scripts/package-dmg.sh         # → 通用 DMG
 open dist/TokPulse.app
 ./scripts/perf.sh                # 内存 / CPU / 展开耗时实测
 dist/TokPulse.app/Contents/MacOS/tokpulse-cli snapshot   # 打印面板所用的完整快照 JSON
@@ -36,6 +43,10 @@ cd windows
 .\scripts\build.ps1              # 测试 + 发布 → windows\dist\TokPulse\TokPulse.exe
 .\scripts\perf.ps1               # 进程树内存 / CPU 实测
 ```
+
+### 发布新版
+
+修改根目录的 `VERSION`，提交后推送同版本的 `v` 标签，例如 `v0.1.2`。GitHub Actions 在两个平台完成测试和打包后才发布 Release，并附上 `SHA256SUMS.txt`。
 
 ## 隐私
 

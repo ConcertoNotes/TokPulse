@@ -69,10 +69,12 @@ final class StatusItemController: NSObject {
     private var keyMonitor: Any?
     private var lastHealth: HealthLevel?
     let openSettings: () -> Void
+    private let checkForUpdates: () -> Void
 
-    init(engine: MonitorEngine, openSettings: @escaping () -> Void) {
+    init(engine: MonitorEngine, openSettings: @escaping () -> Void, checkForUpdates: @escaping () -> Void) {
         self.engine = engine
         self.openSettings = openSettings
+        self.checkForUpdates = checkForUpdates
         super.init()
         setupButton()
         observeHealth()
@@ -218,6 +220,7 @@ final class StatusItemController: NSObject {
         let m = NSMenu()
         m.addItem(withTitle: "设置…", action: #selector(menuSettings), keyEquivalent: ",").target = self
         m.addItem(withTitle: "立即刷新", action: #selector(menuRefresh), keyEquivalent: "r").target = self
+        m.addItem(withTitle: "检查更新…", action: #selector(menuUpdate), keyEquivalent: "").target = self
         m.addItem(.separator())
         m.addItem(withTitle: "退出 TOKPULSE", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = m
@@ -226,6 +229,7 @@ final class StatusItemController: NSObject {
     }
     @objc private func menuSettings() { openSettings() }
     @objc private func menuRefresh() { engine.manualRefresh() }
+    @objc private func menuUpdate() { hidePanel(); checkForUpdates() }
 
     // MARK: panel
 

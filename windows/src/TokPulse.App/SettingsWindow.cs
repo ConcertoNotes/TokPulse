@@ -54,6 +54,18 @@ public sealed class SettingsWindow : Window
         p.Children.Add(Ui.Text("仅在检测到 ChatGPT 登录时启动，最多每 5 分钟一次，失败后指数退避；API 模式下从不调用。", 11, secondary: true, wrap: true));
 
         p.Children.Add(Section("通用"));
+        var version = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+        version.Children.Add(Ui.Text($"当前版本 {App.Current.Updates.InstalledVersion}", 12, secondary: true));
+        var check = new Button { Content = "检查更新…" };
+        check.Click += async (_, _) =>
+        {
+            check.IsEnabled = false;
+            check.Content = "正在检查…";
+            try { await App.Current.Updates.CheckAsync(manual: true); }
+            finally { check.IsEnabled = true; check.Content = "检查更新…"; }
+        };
+        version.Children.Add(check);
+        p.Children.Add(version);
         var startup = new ToggleSwitch { Header = "登录 Windows 时启动", IsOn = Startup.IsEnabled };
         startup.Toggled += (_, _) => Startup.Set(startup.IsOn);
         p.Children.Add(startup);

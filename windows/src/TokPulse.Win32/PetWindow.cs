@@ -14,7 +14,7 @@ namespace TokPulse.Win32;
 public sealed class PetWindow : IDisposable
 {
     public event Action? Clicked;
-    public event Action<string>? MenuCommand;          // "settings" | "hide" | "refresh" | "quit"
+    public event Action<string>? MenuCommand;
     public event Action<int, int>? Moved;               // new top-left in physical px
 
     private const string ClassName = "TokPulse.PetWindow";
@@ -213,6 +213,7 @@ public sealed class PetWindow : IDisposable
         var menu = CreatePopupMenu();
         AppendMenu(menu, MF_STRING, (UIntPtr)1, "立即刷新");
         AppendMenu(menu, MF_STRING, (UIntPtr)2, "设置…");
+        AppendMenu(menu, MF_STRING, (UIntPtr)5, "检查更新…");
         AppendMenu(menu, MF_STRING, (UIntPtr)3, "隐藏宠物（可从托盘恢复）");
         AppendMenu(menu, MF_SEPARATOR, UIntPtr.Zero, null);
         AppendMenu(menu, MF_STRING, (UIntPtr)4, "退出 TOKPULSE");
@@ -220,7 +221,7 @@ public sealed class PetWindow : IDisposable
         SetForegroundWindow(_hwnd);   // required for the menu to dismiss correctly
         var cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.X, p.Y, _hwnd, IntPtr.Zero);
         DestroyMenu(menu);
-        var name = cmd switch { 1 => "refresh", 2 => "settings", 3 => "hide", 4 => "quit", _ => null };
+        var name = cmd switch { 1 => "refresh", 2 => "settings", 3 => "hide", 4 => "quit", 5 => "update", _ => null };
         if (name is not null) MenuCommand?.Invoke(name);
     }
 

@@ -53,11 +53,15 @@ struct MonthBillingSection: View {
     let engine: MonitorEngine
     let family: ProviderFamily
     @State private var month: String = UsageQuery.monthString(Date())
-    @State private var data: MonthBilling?
+    @State private var loadedBilling: MonthBilling?
     @State private var history: [MonthSummary] = []
     @State private var expanded = false
 
     private var isCurrentMonth: Bool { month >= UsageQuery.monthString(Date()) }
+    private var data: MonthBilling? {
+        guard let loadedBilling, loadedBilling.month == month, loadedBilling.family == family else { return nil }
+        return loadedBilling
+    }
 
     var body: some View {
         VStack(spacing: 9) {
@@ -72,9 +76,8 @@ struct MonthBillingSection: View {
             tiles: [("日均", Fmt.usd(data?.averageDailyCostUSD ?? 0)), ("活跃天数", "\(data?.activeDays ?? 0) 天"),
                     ("最高一天", data?.peakDay.map { Fmt.usd($0.costUSD) } ?? "—")],
             caption: "按 API 标价折算 · \(Fmt.tokens(data?.tokens.total ?? 0)) tokens")
-            CostChart(title: "每日花费", points: (data?.days ?? []).map { (Double(Int($0.day.suffix(2)) ?? 0), $0.costUSD) },
-                      domain: 0.5...Double(daysInMonth) + 2.5,
-                      xLabels: [1, 8, 15, 22, 29].filter { $0 <= daysInMonth }.map { (Double($0), "\($0)日") })
+            CostChart(title: "每日花费", points: chartPoints, slotCount: daysInMonth,
+                      xLabels: [1, 8, 15, 22, daysInMonth].map { ($0 - 1, "\($0)日") })
             DetailList(title: "每日明细", rows: (data?.days ?? []).filter { $0.tokens.total > 0 }.reversed()
                 .map { DetailRow(id: $0.day, label: Fmt.dayLabel($0.day), tokens: $0.tokens.total, cost: $0.costUSD) }, expanded: $expanded)
             summaryCard
@@ -86,6 +89,7 @@ struct MonthBillingSection: View {
     private var summaryCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("每月汇总").font(.system(size: 12.5, weight: .semibold))
+            CardDivider()
             if history.isEmpty { Text("暂无历史").font(.system(size: 12)).foregroundStyle(.secondary) }
             VStack(spacing: 2) {
                 ForEach(history.prefix(3)) { m in
@@ -115,11 +119,17 @@ struct MonthBillingSection: View {
         guard let d = UsageQuery.monthDate(month) else { return 31 }
         return Calendar.current.range(of: .day, in: .month, for: d)?.count ?? 31
     }
+    private var chartPoints: [CostChartPoint] {
+        (data?.days ?? []).compactMap { day in
+            guard let number = Int(day.day.suffix(2)), (1...daysInMonth).contains(number) else { return nil }
+            return CostChartPoint(slot: number - 1, label: Fmt.dayLabel(day.day), cost: day.costUSD)
+        }
+    }
     private func shift(_ by: Int) {
         guard let d = UsageQuery.monthDate(month), let n = Calendar.current.date(byAdding: .month, value: by, to: d) else { return }
         month = UsageQuery.monthString(n); expanded = false; load()
     }
-    private func load() { engine.billing(family: family, month: month) { r in data = r?.0; history = r?.1 ?? [] } }
+    private func load() { engine.billing(family: family, month: month) { r in loadedBilling = r?.0; history = r?.1 ?? [] } }
 }
 
 // MARK: - Today (hourly) / 7 days / 30 days / custom
@@ -129,6 +139,7 @@ struct RangeBillingSection: View {
     let family: ProviderFamily
     let range: BillingRange
     @State private var report: RangeReport?
+    @State private var requestID: UUID?
     @State private var expanded = false
     @State private var customFrom = Calendar.current.date(byAdding: .day, value: -6, to: Calendar.current.startOfDay(for: Date()))!
     @State private var customTo = Date()
@@ -138,7 +149,8 @@ struct RangeBillingSection: View {
             if range == .custom { customPicker }
             HeroCard(title: { Text("\(title) · 花费") }, amount: report?.totalCostUSD ?? 0, tiles: tiles,
                      caption: "按 API 标价折算 · \(Fmt.tokens(report?.tokens.total ?? 0)) tokens · \(report?.tokens.requests ?? 0) 次请求")
-            CostChart(title: hourly ? "每小时花费" : "每日花费", points: chartPoints, domain: chartDomain, xLabels: xLabels)
+            CostChart(title: hourly ? "每小时花费" : "每日花费", points: chartPoints,
+                      slotCount: report?.buckets.count ?? 0, xLabels: xLabels)
             if let models = report?.byModel, !models.isEmpty { modelCard(models) }
             DetailList(title: hourly ? "时段明细" : "每日明细", rows: detailRows, expanded: $expanded)
         }
@@ -172,19 +184,18 @@ struct RangeBillingSection: View {
                 ("最高一天", r.peak.map { Fmt.usd($0.costUSD) } ?? "—")]
     }
 
-    private var chartPoints: [(Double, Double)] {
-        (report?.buckets ?? []).enumerated().map { (Double($0.offset), $0.element.costUSD) }
+    private var chartPoints: [CostChartPoint] {
+        (report?.buckets ?? []).enumerated().map { index, bucket in
+            let label = hourly ? "\(Fmt.dayLabel(String(bucket.key.prefix(10)))) \(hourLabel(bucket.start))" : Fmt.dayLabel(bucket.key)
+            return CostChartPoint(slot: index, label: label, cost: bucket.costUSD)
+        }
     }
-    private var chartDomain: ClosedRange<Double> {
-        let n = Double(max(1, report?.buckets.count ?? 1))
-        return -0.5...(n - 0.5 + max(1.5, n * 0.06))
-    }
-    private var xLabels: [(Double, String)] {
+    private var xLabels: [(Int, String)] {
         guard let b = report?.buckets, !b.isEmpty else { return [] }
         let f = DateFormatter(); f.dateFormat = hourly ? "H时" : "M/d"
-        // Keep the last label away from the trailing axis so it is never clipped.
-        let idx = hourly ? Array(stride(from: 0, to: b.count, by: max(1, b.count / 4))) : [0, b.count / 3, (2 * b.count) / 3]
-        return Array(Set(idx)).sorted().map { (Double($0), f.string(from: b[$0].start)) }
+        let last = b.count - 1
+        let indices = [0, last / 3, last * 2 / 3, last]
+        return Array(Set(indices)).sorted().map { ($0, f.string(from: b[$0].start)) }
     }
 
     private var detailRows: [DetailRow] {
@@ -205,6 +216,7 @@ struct RangeBillingSection: View {
         let total = max(1, models.reduce(Int64(0)) { $0 + $1.tokens.total })
         return VStack(alignment: .leading, spacing: 6) {
             Text("模型分布").font(.system(size: 12.5, weight: .semibold))
+            CardDivider()
             ForEach(models.prefix(3)) { ModelRow(model: $0, total: total) }
         }
         .padding(12)
@@ -243,7 +255,12 @@ struct RangeBillingSection: View {
             if let maxFrom = cal.date(byAdding: .day, value: -366, to: to), from < maxFrom { from = maxFrom }   // ≤ 1 year
             g = to.timeIntervalSince(from) <= 2 * 86400 ? .hour : .day                                        // ≤ 2 days → hourly
         }
-        engine.range(family: family, from: from, to: to, granularity: g) { report = $0 }
+        let id = UUID()
+        requestID = id
+        report = nil
+        engine.range(family: family, from: from, to: to, granularity: g) { result in
+            if requestID == id { report = result }
+        }
     }
 }
 
@@ -270,32 +287,93 @@ struct HeroCard<Title: View>: View {
     }
 }
 
+struct CostChartPoint: Identifiable {
+    let slot: Int
+    let label: String
+    let cost: Double
+    var id: Int { slot }
+}
+
 struct CostChart: View {
     let title: String
-    let points: [(Double, Double)]
-    let domain: ClosedRange<Double>
-    let xLabels: [(Double, String)]
+    let points: [CostChartPoint]
+    let slotCount: Int
+    let xLabels: [(Int, String)]
+    @State private var hoveredSlot: Int?
+
     var body: some View {
+        let hovered = points.first { $0.slot == hoveredSlot }
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.system(size: 12.5, weight: .semibold))
-            Chart(points.indices, id: \.self) { i in
-                BarMark(x: .value("x", points[i].0), y: .value("费用", points[i].1), width: .fixed(points.count > 40 ? 3 : 5))
-                    .foregroundStyle(LinearGradient(colors: [Theme.coral.opacity(0.85), Theme.coral.opacity(0.45)], startPoint: .top, endPoint: .bottom))
-                    .cornerRadius(2)
+            HStack(spacing: 6) {
+                Text(title).font(.system(size: 12.5, weight: .semibold))
+                Spacer(minLength: 0)
+                if let hovered {
+                    HStack(spacing: 6) {
+                        Text(hovered.label).foregroundStyle(.secondary)
+                        Text(Fmt.usd(hovered.cost)).fontWeight(.semibold).monospacedDigit()
+                    }
+                    .font(.system(size: 10.5))
+                    .lineLimit(1)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.primary.opacity(0.06), in: Capsule())
+                }
             }
-            .chartXScale(domain: domain)
+            .frame(height: 22)
+            CardDivider()
+            Chart {
+                if let hovered {
+                    RuleMark(x: .value("日期", Double(hovered.slot)))
+                        .foregroundStyle(Theme.coral.opacity(0.35))
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                        .accessibilityHidden(true)
+                }
+                ForEach(points) { point in
+                    BarMark(x: .value("日期", Double(point.slot)), y: .value("费用", point.cost),
+                            width: .fixed(min(5, 232 / Double(max(1, slotCount)))))
+                        .foregroundStyle(LinearGradient(colors: [Theme.coral.opacity(hoveredSlot == point.slot ? 1 : 0.85), Theme.coral.opacity(0.45)],
+                                                        startPoint: .top, endPoint: .bottom))
+                        .cornerRadius(2)
+                        .accessibilityLabel(point.label)
+                        .accessibilityValue(Fmt.usd(point.cost))
+                }
+            }
+            .chartXScale(domain: -0.5...(Double(max(1, slotCount)) - 0.5), range: .plotDimension(padding: 15))
             .chartXAxis {
-                AxisMarks(values: xLabels.map(\.0)) { v in
-                    AxisValueLabel { if let x = v.as(Double.self), let l = xLabels.first(where: { $0.0 == x })?.1 { Text(l).font(.system(size: 10)) } }
+                AxisMarks(values: xLabels.map { Double($0.0) }) { mark in
+                    AxisTick(length: 3).foregroundStyle(.secondary.opacity(0.3))
+                    AxisValueLabel(centered: false, anchor: .top, collisionResolution: .disabled) {
+                        if let x = mark.as(Double.self), let label = xLabels.first(where: { Double($0.0) == x })?.1 {
+                            Text(label).font(.system(size: 10))
+                        }
+                    }
                 }
             }
             .chartYAxis {
                 AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { v in
                     AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3])).foregroundStyle(Color.primary.opacity(0.12))
-                    AxisValueLabel { if let d = v.as(Double.self) { Text(d > 0 && d < 10 ? String(format: "$%.1f", d) : "$\(Int(d))").font(.system(size: 10)) } }
+                    AxisValueLabel {
+                        if let d = v.as(Double.self) {
+                            Text(String(format: d == 0 || d >= 10 ? "$%.0f" : d < 1 ? "$%.2f" : "$%.1f", d)).font(.system(size: 10))
+                        }
+                    }
                 }
             }
-            .frame(height: 84)
+            .chartOverlay { proxy in
+                GeometryReader { geometry in
+                    Rectangle().fill(.clear).contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            guard case .active(let location) = phase,
+                                  let plot = proxy.plotFrame.map({ geometry[$0] }), plot.contains(location),
+                                  let x: Double = proxy.value(atX: location.x - plot.minX) else {
+                                hoveredSlot = nil
+                                return
+                            }
+                            hoveredSlot = Int(exactly: x.rounded())
+                        }
+                }
+            }
+            .frame(height: 92)
         }
         .padding(12)
         .card()
@@ -311,6 +389,7 @@ struct DetailList: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.system(size: 12.5, weight: .semibold))
+            CardDivider()
             if rows.isEmpty { Text("这段时间暂无用量").font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.vertical, 4) }
             VStack(spacing: 2) {
                 ForEach(Array((expanded ? rows : Array(rows.prefix(4))).enumerated()), id: \.element.id) { i, r in
@@ -339,20 +418,6 @@ struct DetailList: View {
         }
         .padding(12)
         .card()
-    }
-}
-
-struct StatTile: View {
-    let title: String; let value: String
-    @Environment(\.colorScheme) private var scheme
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.system(size: 10)).foregroundStyle(.secondary)
-            Text(value).font(.system(size: 13, weight: .bold, design: .rounded)).lineLimit(1).minimumScaleFactor(0.6)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 8).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(scheme == .dark ? Color.white.opacity(0.08) : Color.white.opacity(0.7)))
     }
 }
 
