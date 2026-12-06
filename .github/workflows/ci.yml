@@ -6,44 +6,56 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing vX.Y.Z tag to package and release (leave blank for CI)
+        required: false
+        type: string
 
 permissions:
   contents: read
+
+env:
+  SOURCE_REF: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+  RELEASE_TAG: ${{ inputs.release_tag || (github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name) || '' }}
 
 jobs:
   version:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE_REF }}
       - id: version
         name: Validate version
-        env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
         run: |
           version=$(cat VERSION)
           if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "::error::VERSION must use the stable major.minor.patch format"
             exit 1
           fi
-          if [[ "$REF_TYPE" == tag && "$REF_NAME" != "v$version" ]]; then
-            echo "::error::Tag $REF_NAME does not match VERSION ($version)"
+          if [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != "v$version" ]]; then
+            echo "::error::Tag $RELEASE_TAG does not match VERSION ($version)"
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
 
   macos:
     needs: version
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE_REF }}
       - name: Unit tests
         working-directory: macos
         run: swift test
       - name: Package and verify universal DMG
-        if: github.ref_type == 'tag'
+        if: needs.version.outputs.tag != ''
         working-directory: macos
         env:
           VERSION: ${{ needs.version.outputs.version }}
@@ -51,12 +63,16 @@ jobs:
           ./scripts/package-dmg.sh
           app=dist/TokPulse.app
           for binary in TokPulse tokpulse-cli tokpulse-statusline; do
-            lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$binary"
+            architectures=$(lipo -archs "$app/Contents/MacOS/$binary")
+            if [[ " $architectures " != *" arm64 "* || " $architectures " != *" x86_64 "* ]]; then
+              echo "::error::$binary is missing an architecture ($architectures)"
+              exit 1
+            fi
           done
           codesign --verify --deep --strict "$app"
           hdiutil verify "dist/TOKPULSE-$VERSION-macOS-universal.dmg"
       - uses: actions/upload-artifact@v7
-        if: github.ref_type == 'tag'
+        if: needs.version.outputs.tag != ''
         with:
           name: TOKPULSE-macOS-universal
           path: macos/dist/TOKPULSE-${{ needs.version.outputs.version }}-macOS-universal.dmg
@@ -67,6 +83,8 @@ jobs:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE_REF }}
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 8.0.x
@@ -84,7 +102,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: needs.version.outputs.tag != ''
     needs: [version, macos, windows]
     runs-on: ubuntu-24.04
     permissions:
@@ -92,9 +110,14 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ needs.version.outputs.tag }}
       VERSION: ${{ needs.version.outputs.version }}
     steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.SOURCE_REF }}
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           pattern: TOKPULSE-*
