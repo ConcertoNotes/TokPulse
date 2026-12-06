@@ -8,6 +8,9 @@
 #if Arch == ""
   #define Arch "x64"
 #endif
+#ifndef ChineseMessages
+  #define ChineseMessages "compiler:Languages\ChineseSimplified.isl"
+#endif
 
 [Setup]
 AppId={{6E0D8C52-6B2B-4C1B-9F3E-7C1A5D2B9A41}
@@ -30,7 +33,7 @@ ArchitecturesInstallIn64BitMode={#Arch}compatible
 CloseApplications=yes
 
 [Languages]
-Name: "chs"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "chs"; MessagesFile: "{#ChineseMessages}"
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
