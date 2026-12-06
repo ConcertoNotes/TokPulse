@@ -48,6 +48,8 @@ cd windows
 
 修改根目录的 `VERSION`，提交后推送同版本的 `v` 标签，例如 `v0.1.2`。GitHub Actions 在两个平台完成测试和打包后才发布 Release，并附上 `SHA256SUMS.txt`。
 
+如需重新打包已有标签，在 Actions 的 Build and release 工作流中运行 Run workflow，并填写 `release_tag`。
+
 ## 隐私
 
 - 不登录、不导入账号，不读取、不上传、不持久化任何 token、Cookie、API Key、Refresh Token。
