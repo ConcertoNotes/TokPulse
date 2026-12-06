@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tokpulse.statusline/1",
+  "title": "TOKPULSE status line capture (whitelist only)",
+  "description": "Written by tokpulse-statusline for each Claude Code session (one file per hashed session id). Contains NO prompts, NO transcript content, NO credentials. Location: macOS ~/Library/Application Support/TOKPULSE/statusline/<session>.json, Windows %LOCALAPPDATA%\\TOKPULSE\\statusline\\<session>.json. Files older than 14 days are deleted by the app.",
+  "type": "object",
+  "required": ["schema", "session", "capturedAt", "configDir", "rateLimits", "gatewaySpendLimit"],
+  "properties": {
+    "schema": { "const": "tokpulse.statusline/1" },
+    "session": { "type": "string", "description": "First 8 bytes of SHA-256(session_id), hex." },
+    "capturedAt": { "type": "integer", "description": "Unix epoch seconds." },
+    "configDir": { "type": "string", "description": "Effective Claude Code config dir: $CLAUDE_CONFIG_DIR, else the dir the helper was installed for." },
+    "version": { "type": "string", "description": "Claude Code version." },
+    "env": {
+      "type": "object",
+      "description": "Presence flags only, never values.",
+      "properties": {
+        "useBedrock": { "type": "boolean" }, "useVertex": { "type": "boolean" }, "useFoundry": { "type": "boolean" },
+        "apiKey": { "type": "boolean" }, "authToken": { "type": "boolean" }, "oauthTokenEnv": { "type": "boolean" },
+        "baseUrlHost": { "type": ["string", "null"], "description": "Host of ANTHROPIC_BASE_URL only; IPv4 masked to a.b.*.*" }
+      }
+    },
+    "rateLimits": {
+      "type": "object",
+      "description": "Every rate_limits.<window> from the status line JSON EXCEPT spend_limit. Keys are dynamic (five_hour, seven_day, future windows).",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["usedPercentage"],
+        "properties": {
+          "usedPercentage": { "type": "number", "minimum": 0, "maximum": 100 },
+          "resetsAt": { "type": ["number", "string"], "description": "Unix epoch seconds (as documented)." }
+        }
+      }
+    },
+    "gatewaySpendLimit": { "type": "boolean", "description": "true when rate_limits.spend_limit was present (Claude apps gateway). Never shown as subscription quota." }
+  }
+}

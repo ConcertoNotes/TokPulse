@@ -1,0 +1,128 @@
+name: Build and release
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: version
+        name: Validate version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version=$(cat VERSION)
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::VERSION must use the stable major.minor.patch format"
+            exit 1
+          fi
+          if [[ "$REF_TYPE" == tag && "$REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $REF_NAME does not match VERSION ($version)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: version
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v6
+      - name: Unit tests
+        working-directory: macos
+        run: swift test
+      - name: Package and verify universal DMG
+        if: github.ref_type == 'tag'
+        working-directory: macos
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          ./scripts/package-dmg.sh
+          app=dist/TokPulse.app
+          for binary in TokPulse tokpulse-cli tokpulse-statusline; do
+            lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/$binary"
+          done
+          codesign --verify --deep --strict "$app"
+          hdiutil verify "dist/TOKPULSE-$VERSION-macOS-universal.dmg"
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
+        with:
+          name: TOKPULSE-macOS-universal
+          path: macos/dist/TOKPULSE-${{ needs.version.outputs.version }}-macOS-universal.dmg
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Test, build and package Windows x64
+        working-directory: windows
+        run: ./scripts/build.ps1 -RequireInstaller
+      - uses: actions/upload-artifact@v7
+        with:
+          name: TOKPULSE-Windows-x64
+          path: |
+            windows/dist/TOKPULSE-${{ needs.version.outputs.version }}-Windows-x64-Setup.exe
+            windows/dist/TOKPULSE-${{ needs.version.outputs.version }}-Windows-x64.zip
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [version, macos, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: TOKPULSE-*
+          path: packages
+          merge-multiple: true
+      - name: Publish complete release
+        working-directory: packages
+        run: |
+          assets=("TOKPULSE-$VERSION-macOS-universal.dmg"
+                  "TOKPULSE-$VERSION-Windows-x64-Setup.exe"
+                  "TOKPULSE-$VERSION-Windows-x64.zip")
+          sha256sum "${assets[@]}" > SHA256SUMS.txt
+          assets+=(SHA256SUMS.txt)
+
+          if ! draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
+            gh release create "$TAG" --verify-tag --draft --title "TOKPULSE $VERSION" --notes-from-tag
+            draft=true
+          fi
+          if [[ "$draft" == true ]]; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          fi
+          uploaded=$(gh release view "$TAG" --json assets --jq '.assets[] | select(.state == "uploaded") | .name')
+          for asset in "${assets[@]}"; do
+            if ! grep -Fxq -- "$asset" <<< "$uploaded"; then
+              echo "::error::Release is missing $asset"
+              exit 1
+            fi
+          done
+          if [[ "$draft" == true ]]; then
+            gh release edit "$TAG" --draft=false --latest
+          fi

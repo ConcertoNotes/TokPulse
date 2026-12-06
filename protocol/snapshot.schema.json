@@ -1,0 +1,469 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tokpulse.snapshot/1",
+  "title": "TOKPULSE monitor snapshot",
+  "description": "Platform-neutral state rendered by both the macOS panel and the Windows panel. Produced in-process by TokPulseCore (Swift) / TokPulse.Core (C#); cached to quota-cache.json so the panel can open instantly. `tokpulse-cli snapshot` prints it. Dates are ISO-8601 UTC.",
+  "type": "object",
+  "required": [
+    "schema",
+    "generatedAt",
+    "claude",
+    "codex",
+    "health",
+    "statusLine"
+  ],
+  "properties": {
+    "schema": {
+      "const": "tokpulse.snapshot/1"
+    },
+    "generatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "health": {
+      "enum": [
+        "unknown",
+        "ok",
+        "warning",
+        "critical"
+      ]
+    },
+    "healthReason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "claude": {
+      "$ref": "#/$defs/family"
+    },
+    "codex": {
+      "$ref": "#/$defs/family"
+    },
+    "statusLine": {
+      "type": "object",
+      "properties": {
+        "installedConfigDirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "lastCaptureAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "helperAvailable": {
+          "type": "boolean"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "authMode": {
+      "enum": [
+        "officialSubscription",
+        "officialApiKey",
+        "thirdPartyApi",
+        "cloudProvider",
+        "mixedMode",
+        "loggedOut",
+        "expired",
+        "unknown"
+      ]
+    },
+    "client": {
+      "enum": [
+        "claudeCode",
+        "claudeDesktop",
+        "codexCLI",
+        "codexDesktop"
+      ]
+    },
+    "authState": {
+      "type": "object",
+      "required": [
+        "client",
+        "mode",
+        "confidence",
+        "evidence",
+        "notes",
+        "detectedAt"
+      ],
+      "properties": {
+        "client": {
+          "$ref": "#/$defs/client"
+        },
+        "mode": {
+          "$ref": "#/$defs/authMode"
+        },
+        "confidence": {
+          "enum": [
+            "observed",
+            "configured",
+            "weak"
+          ]
+        },
+        "endpointHost": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cloudProvider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "configDirectory": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "source": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "detectedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "window": {
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "usedPercent",
+        "observedAt",
+        "source"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "usedPercent": {
+          "type": "number"
+        },
+        "resetsAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "windowMinutes": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "observedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "source": {
+          "enum": [
+            "claudeStatusLine",
+            "claudeDesktopLocalHistory",
+            "codexAppServer",
+            "codexSessionLog"
+          ]
+        },
+        "history": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "Recent observations of this window, oldest first, ≤ 60 points (sparkline). Persisted locally as percentages + timestamps only (35 days).",
+          "items": {
+            "type": "object",
+            "properties": {
+              "at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "used": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        "forecast": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "Linear burn-rate projection from real observations (never from token counts).",
+          "properties": {
+            "kind": {
+              "enum": [
+                "exhausted",
+                "exhaustsBeforeReset",
+                "safeUntilReset",
+                "exhaustsAt",
+                "idle",
+                "insufficientData",
+                "staleData"
+              ]
+            },
+            "ratePerHour": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "percentage points per hour"
+            },
+            "exhaustAt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "basisMinutes": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "account": {
+      "type": "object",
+      "required": [
+        "id",
+        "family",
+        "identity",
+        "clients",
+        "windows",
+        "notes"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "family": {
+          "enum": [
+            "claude",
+            "codex"
+          ]
+        },
+        "identity": {
+          "type": "object",
+          "properties": {
+            "accountUuid": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "organizationUuid": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "maskedEmail": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "planLabel": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "clients": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/client"
+          }
+        },
+        "windows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/window"
+          }
+        },
+        "updatedAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "tokens": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "integer"
+        },
+        "output": {
+          "type": "integer"
+        },
+        "cacheWrite5m": {
+          "type": "integer"
+        },
+        "cacheWrite1h": {
+          "type": "integer"
+        },
+        "cacheRead": {
+          "type": "integer"
+        },
+        "reasoning": {
+          "type": "integer"
+        },
+        "requests": {
+          "type": "integer"
+        }
+      }
+    },
+    "family": {
+      "type": "object",
+      "required": [
+        "family",
+        "auth",
+        "accounts",
+        "usage",
+        "dataNotes"
+      ],
+      "properties": {
+        "family": {
+          "enum": [
+            "claude",
+            "codex"
+          ]
+        },
+        "auth": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/authState"
+          }
+        },
+        "accounts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/account"
+          },
+          "description": "Empty in API mode: the UI hides the quota area entirely."
+        },
+        "apiMode": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "client": {
+              "$ref": "#/$defs/client"
+            },
+            "mode": {
+              "$ref": "#/$defs/authMode"
+            },
+            "label": {
+              "type": "string"
+            },
+            "endpointHost": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "usage": {
+          "type": "object",
+          "properties": {
+            "family": {
+              "enum": [
+                "claude",
+                "codex"
+              ]
+            },
+            "today": {
+              "$ref": "#/$defs/tokens"
+            },
+            "todayCostUSD": {
+              "type": "number"
+            },
+            "todayByModel": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string"
+                  },
+                  "tokens": {
+                    "$ref": "#/$defs/tokens"
+                  },
+                  "costUSD": {
+                    "type": "number"
+                  }
+                }
+              }
+            },
+            "unpricedModels": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "lastEventAt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            }
+          }
+        },
+        "dataNotes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,64 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{A3BFEEE1-25FB-4D1A-80AE-F10D7DCC9D8F}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TokPulse.Core", "src\TokPulse.Core\TokPulse.Core.csproj", "{0138AB3E-AD2F-4F30-B0B1-C81ECA06082D}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TokPulse.Win32", "src\TokPulse.Win32\TokPulse.Win32.csproj", "{09A6BA6B-CD04-4EA2-978C-4C4006ECFAAB}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TokPulse.StatusLine", "src\TokPulse.StatusLine\TokPulse.StatusLine.csproj", "{9027CF52-D73B-4EB8-BE0D-0C1380C16E85}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TokPulse.Cli", "src\TokPulse.Cli\TokPulse.Cli.csproj", "{5DEBDE6D-A5E6-4333-A377-75CBED0CEA4E}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TokPulse.App", "src\TokPulse.App\TokPulse.App.csproj", "{4F26CBCB-1C78-4F4E-929C-09AD1B914DEF}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{2F4E396B-46B1-4B06-9ACA-F9F0816A9B41}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TokPulse.Core.Tests", "tests\TokPulse.Core.Tests\TokPulse.Core.Tests.csproj", "{ED1EAEB8-3EA1-456D-A3A8-A2AAC5FB69BA}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{0138AB3E-AD2F-4F30-B0B1-C81ECA06082D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{0138AB3E-AD2F-4F30-B0B1-C81ECA06082D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{0138AB3E-AD2F-4F30-B0B1-C81ECA06082D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{0138AB3E-AD2F-4F30-B0B1-C81ECA06082D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{09A6BA6B-CD04-4EA2-978C-4C4006ECFAAB}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{09A6BA6B-CD04-4EA2-978C-4C4006ECFAAB}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{09A6BA6B-CD04-4EA2-978C-4C4006ECFAAB}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{09A6BA6B-CD04-4EA2-978C-4C4006ECFAAB}.Release|Any CPU.Build.0 = Release|Any CPU
+		{9027CF52-D73B-4EB8-BE0D-0C1380C16E85}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{9027CF52-D73B-4EB8-BE0D-0C1380C16E85}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{9027CF52-D73B-4EB8-BE0D-0C1380C16E85}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{9027CF52-D73B-4EB8-BE0D-0C1380C16E85}.Release|Any CPU.Build.0 = Release|Any CPU
+		{5DEBDE6D-A5E6-4333-A377-75CBED0CEA4E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{5DEBDE6D-A5E6-4333-A377-75CBED0CEA4E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{5DEBDE6D-A5E6-4333-A377-75CBED0CEA4E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{5DEBDE6D-A5E6-4333-A377-75CBED0CEA4E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{4F26CBCB-1C78-4F4E-929C-09AD1B914DEF}.Debug|Any CPU.ActiveCfg = Debug|x64
+		{4F26CBCB-1C78-4F4E-929C-09AD1B914DEF}.Debug|Any CPU.Build.0 = Debug|x64
+		{4F26CBCB-1C78-4F4E-929C-09AD1B914DEF}.Release|Any CPU.ActiveCfg = Release|x64
+		{4F26CBCB-1C78-4F4E-929C-09AD1B914DEF}.Release|Any CPU.Build.0 = Release|x64
+		{ED1EAEB8-3EA1-456D-A3A8-A2AAC5FB69BA}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{ED1EAEB8-3EA1-456D-A3A8-A2AAC5FB69BA}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{ED1EAEB8-3EA1-456D-A3A8-A2AAC5FB69BA}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{ED1EAEB8-3EA1-456D-A3A8-A2AAC5FB69BA}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{0138AB3E-AD2F-4F30-B0B1-C81ECA06082D} = {A3BFEEE1-25FB-4D1A-80AE-F10D7DCC9D8F}
+		{09A6BA6B-CD04-4EA2-978C-4C4006ECFAAB} = {A3BFEEE1-25FB-4D1A-80AE-F10D7DCC9D8F}
+		{9027CF52-D73B-4EB8-BE0D-0C1380C16E85} = {A3BFEEE1-25FB-4D1A-80AE-F10D7DCC9D8F}
+		{5DEBDE6D-A5E6-4333-A377-75CBED0CEA4E} = {A3BFEEE1-25FB-4D1A-80AE-F10D7DCC9D8F}
+		{4F26CBCB-1C78-4F4E-929C-09AD1B914DEF} = {A3BFEEE1-25FB-4D1A-80AE-F10D7DCC9D8F}
+		{ED1EAEB8-3EA1-456D-A3A8-A2AAC5FB69BA} = {2F4E396B-46B1-4B06-9ACA-F9F0816A9B41}
+	EndGlobalSection
+EndGlobal

@@ -1,0 +1,7 @@
+.DS_Store
+macos/.build/
+macos/dist/
+windows/**/bin/
+windows/**/obj/
+windows/dist/
+*.user

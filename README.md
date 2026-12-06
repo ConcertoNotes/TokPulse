@@ -1,0 +1,54 @@
+# 序脉 TOKPULSE
+
+极致轻量、常驻后台的 AI 健康监控组件。它监控 **Claude Code / Claude Desktop / OpenAI Codex CLI / Codex Desktop** 的官方订阅额度和本机 Token 用量。
+
+- **macOS**：菜单栏是小鸟 logo + 简短今日 Token。鼠标悬停约 180 ms 展开紧凑的 Liquid Glass 面板（320 pt），移进面板操作不会消失，鼠标离开即关闭。
+- **Windows**：48 DIP 桌面宠物（白色圆角底座上的小鸟 + 健康状态点），点击展开 Acrylic 玻璃面板，不占任务栏，不抢焦点。
+
+产品 logo 源文件为 `public/logo.png`，修改后运行 `swift scripts/make-brand-assets.swift` 重新生成全部图标。
+
+| 文档 | 内容 |
+|---|---|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 两套独立数据系统、进程模型、目录结构、调度 |
+| [docs/AUTH_DETECTION.md](docs/AUTH_DETECTION.md) | 8 种认证状态的判定表与证据来源 |
+| [docs/QUOTA_PROVIDER.md](docs/QUOTA_PROVIDER.md) | 额度数据源评估（采用 / 拒绝）、账号合并场景 A–D |
+| [docs/UI_DESIGN.md](docs/UI_DESIGN.md) | 交互与视觉规范、两端实现对照 |
+| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | 实测内存 / CPU / 展开耗时、准确性校验 |
+| [protocol/](protocol/) | 共享价格表、Schema、黄金样例 |
+
+## 构建
+
+### macOS 14+（Xcode 16+ / Swift 5.10+）
+
+```bash
+cd macos
+swift test                       # 30 个单元测试
+./scripts/build-app.sh           # → macos/dist/TokPulse.app
+open dist/TokPulse.app
+./scripts/perf.sh                # 内存 / CPU / 展开耗时实测
+dist/TokPulse.app/Contents/MacOS/tokpulse-cli snapshot   # 打印面板所用的完整快照 JSON
+```
+
+### Windows 10 1809+ / 11（.NET 8 SDK）
+
+```powershell
+cd windows
+.\scripts\build.ps1              # 测试 + 发布 → windows\dist\TokPulse\TokPulse.exe
+.\scripts\perf.ps1               # 进程树内存 / CPU 实测
+```
+
+## 隐私
+
+- 不登录、不导入账号，不读取、不上传、不持久化任何 token、Cookie、API Key、Refresh Token。
+- 不解密客户端凭据，不修改官方客户端的登录状态。
+- 本地数据库只保存小时级 Token 聚合、模型名、文件读取偏移、去重哈希，邮箱一律脱敏。
+- 状态栏集成默认关闭，需要用户确认后才启用。启用前会备份配置，原有状态栏命令保持可用，可一键恢复。
+
+## 许可与致谢
+
+本项目的规则参考了以下 MIT 许可项目的公开源码，但没有复制它们的代码：
+
+- [ryoppippi/ccusage](https://github.com/ryoppippi/ccusage)：JSONL 解析、去重、计价
+- [nanvon/cc-bar](https://github.com/nanvon/cc-bar)、[steipete/CodexBar](https://github.com/steipete/CodexBar)：认证与额度数据模型、调度
+
+这些项目使用的非公开额度接口和凭据读取方式，本项目均未采用，原因见 QUOTA_PROVIDER.md。

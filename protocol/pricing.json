@@ -1,0 +1,447 @@
+{
+ "schema": "tokpulse.pricing/1",
+ "updated": "2026-12-06",
+ "currency": "USD",
+ "unit": "per_million_tokens",
+ "notes": [
+  "API list-price equivalents used ONLY for local cost estimation. Never used to infer subscription quota.",
+  "Claude cache writes: 5m TTL = 1.25x input, 1h TTL = 2x input. cacheRead is per-model.",
+  "OpenAI: cachedInput is the price of the cached subset of input_tokens; output includes reasoning tokens.",
+  "Matching: model id is normalized (lowercase, provider/region prefixes, @version, -vN:M, [1m] and date suffixes stripped, '.' -> '-'), then the LONGEST key that equals the id, or is followed by '-<letter>' (e.g. -codex, -fast, -thinking), wins. Unknown versions never fall back to an older model's price.",
+  "tier: when a single request's prompt (input + cache write + cache read) exceeds thresholdTokens, the whole request is billed at tier prices.",
+  "OpenAI rows mirror the LiteLLM snapshot used by ccusage's test data (2026-12); verify against official OpenAI pricing before relying on them. Codex input_tokens include cached tokens; TOKPULSE stores non-cached input separately.",
+  "fastMultiplier: applied when Claude usage.speed == 'fast' (model recorded with '-fast' suffix). Absent = no surcharge known."
+ ],
+ "models": [
+  {
+   "key": "claude-fable-5-2",
+   "provider": "anthropic",
+   "input": 8.0,
+   "output": 40.0,
+   "cacheWrite5m": 10.0,
+   "cacheWrite1h": 16.0,
+   "cacheRead": 0.2,
+   "fastMultiplier": 2
+  },
+  {
+   "key": "claude-mythos-5-2",
+   "provider": "anthropic",
+   "input": 8.0,
+   "output": 40.0,
+   "cacheWrite5m": 10.0,
+   "cacheWrite1h": 16.0,
+   "cacheRead": 0.2,
+   "fastMultiplier": 2
+  },
+  {
+   "key": "claude-fable-5-1",
+   "provider": "anthropic",
+   "input": 10.0,
+   "output": 50.0,
+   "cacheWrite5m": 12.5,
+   "cacheWrite1h": 20.0,
+   "cacheRead": 0.25
+  },
+  {
+   "key": "claude-mythos-5-1",
+   "provider": "anthropic",
+   "input": 10.0,
+   "output": 50.0,
+   "cacheWrite5m": 12.5,
+   "cacheWrite1h": 20.0,
+   "cacheRead": 0.25
+  },
+  {
+   "key": "claude-fable-5",
+   "provider": "anthropic",
+   "input": 10.0,
+   "output": 50.0,
+   "cacheWrite5m": 12.5,
+   "cacheWrite1h": 20.0,
+   "cacheRead": 1.0
+  },
+  {
+   "key": "claude-mythos",
+   "provider": "anthropic",
+   "input": 10.0,
+   "output": 50.0,
+   "cacheWrite5m": 12.5,
+   "cacheWrite1h": 20.0,
+   "cacheRead": 1.0
+  },
+  {
+   "key": "claude-opus-5-5",
+   "provider": "anthropic",
+   "input": 4.0,
+   "output": 20.0,
+   "cacheWrite5m": 5.0,
+   "cacheWrite1h": 8.0,
+   "cacheRead": 0.2,
+   "fastMultiplier": 2
+  },
+  {
+   "key": "claude-opus-5",
+   "provider": "anthropic",
+   "input": 5.0,
+   "output": 25.0,
+   "cacheWrite5m": 6.25,
+   "cacheWrite1h": 10.0,
+   "cacheRead": 0.5,
+   "fastMultiplier": 2
+  },
+  {
+   "key": "claude-opus-4-8",
+   "provider": "anthropic",
+   "input": 5.0,
+   "output": 25.0,
+   "cacheWrite5m": 6.25,
+   "cacheWrite1h": 10.0,
+   "cacheRead": 0.5,
+   "fastMultiplier": 2
+  },
+  {
+   "key": "claude-opus-4-7",
+   "provider": "anthropic",
+   "input": 5.0,
+   "output": 25.0,
+   "cacheWrite5m": 6.25,
+   "cacheWrite1h": 10.0,
+   "cacheRead": 0.5,
+   "fastMultiplier": 6
+  },
+  {
+   "key": "claude-opus-4-6",
+   "provider": "anthropic",
+   "input": 5.0,
+   "output": 25.0,
+   "cacheWrite5m": 6.25,
+   "cacheWrite1h": 10.0,
+   "cacheRead": 0.5,
+   "fastMultiplier": 6
+  },
+  {
+   "key": "claude-opus-4-5",
+   "provider": "anthropic",
+   "input": 5.0,
+   "output": 25.0,
+   "cacheWrite5m": 6.25,
+   "cacheWrite1h": 10.0,
+   "cacheRead": 0.5
+  },
+  {
+   "key": "claude-opus-4-1",
+   "provider": "anthropic",
+   "input": 15.0,
+   "output": 75.0,
+   "cacheWrite5m": 18.75,
+   "cacheWrite1h": 30.0,
+   "cacheRead": 1.5
+  },
+  {
+   "key": "claude-opus-4",
+   "provider": "anthropic",
+   "input": 15.0,
+   "output": 75.0,
+   "cacheWrite5m": 18.75,
+   "cacheWrite1h": 30.0,
+   "cacheRead": 1.5
+  },
+  {
+   "key": "claude-3-opus",
+   "provider": "anthropic",
+   "input": 15.0,
+   "output": 75.0,
+   "cacheWrite5m": 18.75,
+   "cacheWrite1h": 30.0,
+   "cacheRead": 1.5
+  },
+  {
+   "key": "claude-sonnet-5-5",
+   "provider": "anthropic",
+   "input": 2.0,
+   "output": 10.0,
+   "cacheWrite5m": 2.5,
+   "cacheWrite1h": 4.0,
+   "cacheRead": 0.1
+  },
+  {
+   "key": "claude-sonnet-5",
+   "provider": "anthropic",
+   "input": 2.0,
+   "output": 10.0,
+   "cacheWrite5m": 2.5,
+   "cacheWrite1h": 4.0,
+   "cacheRead": 0.2
+  },
+  {
+   "key": "claude-sonnet-4-6",
+   "provider": "anthropic",
+   "input": 3.0,
+   "output": 15.0,
+   "cacheWrite5m": 3.75,
+   "cacheWrite1h": 6.0,
+   "cacheRead": 0.3
+  },
+  {
+   "key": "claude-sonnet-4-5",
+   "provider": "anthropic",
+   "input": 3.0,
+   "output": 15.0,
+   "cacheWrite5m": 3.75,
+   "cacheWrite1h": 6.0,
+   "cacheRead": 0.3,
+   "tier": {
+    "thresholdTokens": 200000,
+    "input": 6.0,
+    "output": 22.5,
+    "cacheWrite5m": 7.5,
+    "cacheWrite1h": 12.0,
+    "cacheRead": 0.6
+   }
+  },
+  {
+   "key": "claude-sonnet-4",
+   "provider": "anthropic",
+   "input": 3.0,
+   "output": 15.0,
+   "cacheWrite5m": 3.75,
+   "cacheWrite1h": 6.0,
+   "cacheRead": 0.3,
+   "tier": {
+    "thresholdTokens": 200000,
+    "input": 6.0,
+    "output": 22.5,
+    "cacheWrite5m": 7.5,
+    "cacheWrite1h": 12.0,
+    "cacheRead": 0.6
+   }
+  },
+  {
+   "key": "claude-3-7-sonnet",
+   "provider": "anthropic",
+   "input": 3.0,
+   "output": 15.0,
+   "cacheWrite5m": 3.75,
+   "cacheWrite1h": 6.0,
+   "cacheRead": 0.3
+  },
+  {
+   "key": "claude-3-5-sonnet",
+   "provider": "anthropic",
+   "input": 3.0,
+   "output": 15.0,
+   "cacheWrite5m": 3.75,
+   "cacheWrite1h": 6.0,
+   "cacheRead": 0.3
+  },
+  {
+   "key": "claude-haiku-5-5",
+   "provider": "anthropic",
+   "input": 0.1,
+   "output": 0.5,
+   "cacheWrite5m": 0.125,
+   "cacheWrite1h": 0.2,
+   "cacheRead": 0.01,
+   "tier": {
+    "thresholdTokens": 100000,
+    "input": 0.5,
+    "output": 2.5,
+    "cacheWrite5m": 0.625,
+    "cacheWrite1h": 1.0,
+    "cacheRead": 0.05
+   }
+  },
+  {
+   "key": "claude-haiku-4-5",
+   "provider": "anthropic",
+   "input": 1.0,
+   "output": 5.0,
+   "cacheWrite5m": 1.25,
+   "cacheWrite1h": 2.0,
+   "cacheRead": 0.1
+  },
+  {
+   "key": "claude-3-5-haiku",
+   "provider": "anthropic",
+   "input": 0.8,
+   "output": 4.0,
+   "cacheWrite5m": 1.0,
+   "cacheWrite1h": 1.6,
+   "cacheRead": 0.08
+  },
+  {
+   "key": "claude-3-haiku",
+   "provider": "anthropic",
+   "input": 0.25,
+   "output": 1.25,
+   "cacheWrite5m": 0.3,
+   "cacheWrite1h": 0.5,
+   "cacheRead": 0.03
+  },
+  {
+   "key": "gpt-5",
+   "provider": "openai",
+   "input": 1.25,
+   "output": 10,
+   "cacheWrite5m": 1.25,
+   "cacheWrite1h": 1.25,
+   "cacheRead": 0.125
+  },
+  {
+   "key": "gpt-5-mini",
+   "provider": "openai",
+   "input": 0.25,
+   "output": 2,
+   "cacheWrite5m": 0.25,
+   "cacheWrite1h": 0.25,
+   "cacheRead": 0.025
+  },
+  {
+   "key": "gpt-5-nano",
+   "provider": "openai",
+   "input": 0.05,
+   "output": 0.4,
+   "cacheWrite5m": 0.05,
+   "cacheWrite1h": 0.05,
+   "cacheRead": 0.005
+  },
+  {
+   "key": "gpt-5-1",
+   "provider": "openai",
+   "input": 1.25,
+   "output": 10,
+   "cacheWrite5m": 1.25,
+   "cacheWrite1h": 1.25,
+   "cacheRead": 0.125
+  },
+  {
+   "key": "gpt-5-1-codex-mini",
+   "provider": "openai",
+   "input": 0.25,
+   "output": 2,
+   "cacheWrite5m": 0.25,
+   "cacheWrite1h": 0.25,
+   "cacheRead": 0.025
+  },
+  {
+   "key": "gpt-5-2",
+   "provider": "openai",
+   "input": 1.75,
+   "output": 14,
+   "cacheWrite5m": 1.75,
+   "cacheWrite1h": 1.75,
+   "cacheRead": 0.175
+  },
+  {
+   "key": "gpt-5-3-codex",
+   "provider": "openai",
+   "input": 1.75,
+   "output": 14,
+   "cacheWrite5m": 1.75,
+   "cacheWrite1h": 1.75,
+   "cacheRead": 0.175,
+   "fastMultiplier": 2
+  },
+  {
+   "key": "gpt-5-4",
+   "provider": "openai",
+   "input": 2.5,
+   "output": 15,
+   "cacheWrite5m": 2.5,
+   "cacheWrite1h": 2.5,
+   "cacheRead": 0.25,
+   "fastMultiplier": 2
+  },
+  {
+   "key": "gpt-5-4-mini",
+   "provider": "openai",
+   "input": 0.75,
+   "output": 4.5,
+   "cacheWrite5m": 0.75,
+   "cacheWrite1h": 0.75,
+   "cacheRead": 0.075
+  },
+  {
+   "key": "gpt-5-5",
+   "provider": "openai",
+   "input": 5,
+   "output": 30,
+   "cacheWrite5m": 5,
+   "cacheWrite1h": 5,
+   "cacheRead": 0.5,
+   "fastMultiplier": 2.5
+  },
+  {
+   "key": "gpt-5-6",
+   "provider": "openai",
+   "input": 4,
+   "output": 20,
+   "cacheWrite5m": 5,
+   "cacheWrite1h": 5,
+   "cacheRead": 0.4
+  },
+  {
+   "key": "gpt-5-6-sol",
+   "provider": "openai",
+   "input": 4,
+   "output": 20,
+   "cacheWrite5m": 5,
+   "cacheWrite1h": 5,
+   "cacheRead": 0.4
+  },
+  {
+   "key": "gpt-5-6-terra",
+   "provider": "openai",
+   "input": 2,
+   "output": 12,
+   "cacheWrite5m": 2.5,
+   "cacheWrite1h": 2.5,
+   "cacheRead": 0.2
+  },
+  {
+   "key": "gpt-5-6-luna",
+   "provider": "openai",
+   "input": 0.2,
+   "output": 1.2,
+   "cacheWrite5m": 0.25,
+   "cacheWrite1h": 0.25,
+   "cacheRead": 0.02
+  },
+  {
+   "key": "gpt-6-astra",
+   "provider": "openai",
+   "input": 10,
+   "output": 50,
+   "cacheWrite5m": 12.5,
+   "cacheWrite1h": 12.5,
+   "cacheRead": 1
+  },
+  {
+   "key": "gpt-6-sol",
+   "provider": "openai",
+   "input": 2,
+   "output": 10,
+   "cacheWrite5m": 2.5,
+   "cacheWrite1h": 2.5,
+   "cacheRead": 0.2
+  },
+  {
+   "key": "gpt-6-2-astra",
+   "provider": "openai",
+   "input": 8,
+   "output": 40,
+   "cacheWrite5m": 10,
+   "cacheWrite1h": 10,
+   "cacheRead": 0.4
+  },
+  {
+   "key": "gpt-6-2-sol",
+   "provider": "openai",
+   "input": 2,
+   "output": 10,
+   "cacheWrite5m": 2.5,
+   "cacheWrite1h": 2.5,
+   "cacheRead": 0.1
+  }
+ ]
+}
