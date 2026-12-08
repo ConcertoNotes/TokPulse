@@ -141,10 +141,65 @@ final class AuthResolverTests: XCTestCase {
     }
 
     func testOfficialSubscription() {
-        let r = resolve(cli: cli("claude.ai"))
+        var status = cli("claude.ai")
+        status.maskedEmail = "c***e@code.example"
+        status.subscriptionType = "team"
+        status.organizationUuid = "code-org"
+        let r = resolve(cli: status)
         XCTAssertEqual(r.state.mode, .officialSubscription)
-        XCTAssertEqual(r.identity?.maskedEmail, "u***r@x.com")
-        XCTAssertEqual(r.identity?.planLabel, "Max")
+        XCTAssertEqual(r.identity?.maskedEmail, "c***e@code.example")
+        XCTAssertEqual(r.identity?.planLabel, "Team")
+        XCTAssertEqual(r.identity?.organizationUuid, "code-org")
+        XCTAssertNil(r.identity?.accountUuid, "Do not copy the historical login's UUID onto a CLI identity")
+        XCTAssertEqual(r.recordIdentity?.planLabel, "Max")
+    }
+
+    func testTeamSubscriptionWithStaleProfileHidesOldEmail() {
+        var status = cli("claude.ai")
+        status.subscriptionType = "team"
+        status.maskedEmail = account.maskedEmail
+        status.organizationUuid = account.organizationUuid
+        let r = resolve(cli: status)
+        XCTAssertEqual(r.identity?.planLabel, "Team")
+        XCTAssertNil(r.identity?.maskedEmail)
+        XCTAssertNil(r.identity?.accountUuid)
+        XCTAssertNil(r.identity?.organizationUuid)
+        XCTAssertNotNil(r.identityWarning)
+        XCTAssertEqual(r.recordIdentity?.maskedEmail, account.maskedEmail, "Desktop can still label its matching historical account")
+    }
+
+    func testTokenLoginDoesNotBorrowHistoricalIdentity() {
+        let r = resolve(cli: cli("oauth_token"), sessions: [session(windows: true)])
+        XCTAssertNotNil(r.identity)
+        XCTAssertNil(r.identity?.maskedEmail)
+        XCTAssertNil(r.identity?.planLabel)
+        XCTAssertNil(r.identity?.accountUuid)
+    }
+
+    func testOfficialLoginWithoutLocalProfileStillProducesCard() {
+        let r = ClaudeAuthResolver.resolve(ClaudeAuthInputs(configDir: dir, cli: cli("claude.ai"),
+            cliAvailable: true, settings: .init(), account: nil, now: now))
+        XCTAssertNotNil(r.identity)
+        XCTAssertNil(r.identity?.maskedEmail)
+    }
+
+    func testCLIParsingAndInspectionEnvironment() throws {
+        let status = try XCTUnwrap(ClaudeCLIStatus.parse(Data(#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"code@example.com","orgId":"code-org","subscriptionType":"team"}"#.utf8)))
+        XCTAssertEqual(status.organizationUuid, "code-org")
+        XCTAssertEqual(status.maskedEmail, "c***e@example.com")
+        let paths = TokPulsePaths(home: URL(fileURLWithPath: "/test-home"))
+        let collector = ClaudeAuthCollector(paths: paths, claudeExecutable: nil)
+        let inherited = ["ANTHROPIC_AUTH_TOKEN": "example-secret", "ANTHROPIC_BASE_URL": "https://proxy.example",
+                         "CLAUDE_CONFIG_DIR": "/other", "CLAUDE_CODE_ACCOUNT_UUID": "old-account",
+                         "PATH": "/bin", "HTTPS_PROXY": "http://localhost:7890"]
+        let env = collector.inspectionEnvironment(inherited, configDir: paths.defaultClaudeConfigDir)
+        XCTAssertNil(env["ANTHROPIC_AUTH_TOKEN"])
+        XCTAssertNil(env["ANTHROPIC_BASE_URL"])
+        XCTAssertNil(env["CLAUDE_CODE_ACCOUNT_UUID"])
+        XCTAssertNil(env["CLAUDE_CONFIG_DIR"])
+        XCTAssertEqual(env["PATH"], "/bin")
+        XCTAssertEqual(env["HTTPS_PROXY"], "http://localhost:7890")
+        XCTAssertEqual(collector.inspectionEnvironment(inherited, configDir: URL(fileURLWithPath: "/team"))["CLAUDE_CONFIG_DIR"], "/team")
     }
 
     func testThirdPartyOverridesExistingOfficialLogin() {
@@ -192,6 +247,7 @@ final class AuthResolverTests: XCTestCase {
     func testTerminalSessionContradictsConfig() {
         let r = resolve(cli: cli("claude.ai"), sessions: [session(windows: false, baseHost: "proxy.example.com", authToken: true)])
         XCTAssertEqual(r.state.mode, .mixedMode)
+        XCTAssertTrue(r.state.notes.contains { $0.contains("配置文件显示为「官方订阅」") })
     }
 
     func testStaleSessionsIgnored() {
@@ -310,6 +366,37 @@ final class QuotaTests: XCTestCase {
         let accts = QuotaAggregator.claudeAccounts(code: [], desktop: desktop("u2", used: 5, at: now), now: now)
         XCTAssertEqual(accts.count, 1)
         XCTAssertEqual(accts[0].clients, [.claudeDesktop])
+    }
+
+    func testFreshnessFollowsVisibleAccount() {
+        let accounts = QuotaAggregator.claudeAccounts(code: [(codeResult("u1"), [capture(used: 30, at: now - 60, reset: now + 3600)])],
+            desktop: desktop("u2", used: 5, at: now - 17 * 3600), now: now)
+        let family = FamilySnapshot(family: .claude, auth: [], accounts: accounts, usage: UsageSummary(family: .claude), dataNotes: [])
+        XCTAssertEqual(family.quotaReadStatus(selectedID: accounts[0].id, now: now), .current(now - 60))
+        XCTAssertEqual(family.quotaReadStatus(selectedID: accounts[1].id, now: now), .stale(now - 17 * 3600))
+        XCTAssertEqual(family.quotaReadStatus(selectedID: "old-card-id", now: now), .current(now - 60))
+        XCTAssertEqual(family.selectedAccount(id: "old-card-id")?.id, accounts[0].id)
+        XCTAssertEqual(family.quotaReadStatus(selectedID: accounts[0].id, now: now + 3601), .waiting)
+    }
+
+    func testUnknownAccountsDoNotShareQuotaHistoryBetweenSessions() {
+        let result = codeResult(nil)
+        var first = capture(used: 10, at: now - 60, reset: now + 3600)
+        first.session = "first-login"
+        var second = capture(used: 90, at: now, reset: now + 3600)
+        second.session = "second-login"
+        let before = QuotaAggregator.claudeAccounts(code: [(result, [first])], desktop: nil, now: now)
+        let after = QuotaAggregator.claudeAccounts(code: [(result, [first, second])], desktop: nil, now: now)
+        XCTAssertNotEqual(before[0].id, after[0].id)
+        XCTAssertEqual(after[0].windows[0].usedPercent, 90)
+    }
+
+    func testDesktopKeepsItsOwnProfileWhenCodeReportsAnotherPlan() {
+        var result = codeResult("u1")
+        result.identity?.planLabel = "Team"
+        let accounts = QuotaAggregator.claudeAccounts(code: [(result, [])], desktop: desktop("u1", used: 20, at: now), now: now)
+        XCTAssertEqual(accounts[0].identity.planLabel, "Team")
+        XCTAssertEqual(accounts[1].identity.planLabel, "Pro")
     }
 
     func testHealthUsesTightestAndIgnoresStaleOrReset() {

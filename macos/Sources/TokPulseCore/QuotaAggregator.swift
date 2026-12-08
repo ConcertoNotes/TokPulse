@@ -16,6 +16,23 @@ public struct FamilySnapshot: Codable, Equatable, Sendable {
     public var dataNotes: [String]
 
     public var showQuotaSection: Bool { !accounts.isEmpty }
+
+    public func selectedAccount(id: String?) -> AccountQuota? {
+        accounts.first { $0.id == id } ?? accounts.first
+    }
+
+    /// Freshness belongs to the visible card, never an unrelated client or provider.
+    public func quotaReadStatus(selectedID: String?, now: Date = Date()) -> QuotaReadStatus {
+        guard let account = selectedAccount(id: selectedID) else { return .none }
+        guard !account.windows.isEmpty else { return .waiting }
+        if account.windows.contains(where: { $0.isAwaitingUpdate(now: now) }) { return .waiting }
+        if let oldest = account.windows.filter({ $0.isStale(now: now) }).map(\.observedAt).min() { return .stale(oldest) }
+        return .current(account.windows.map(\.observedAt).min()!)
+    }
+}
+
+public enum QuotaReadStatus: Equatable, Sendable {
+    case none, waiting, stale(Date), current(Date)
 }
 
 public struct ApiModeInfo: Codable, Equatable, Sendable {
@@ -55,11 +72,19 @@ public enum QuotaAggregator {
             guard let identity = result.identity else { continue }   // API modes never get here
             let dir = result.state.configDirectory ?? ""
             let latest = captures.filter { $0.configDir == dir && !$0.windows.isEmpty }.max { $0.capturedAt < $1.capturedAt }
-            var notes: [String] = []
+            var notes = result.identityWarning.map { [$0] } ?? []
             if latest == nil {
                 notes.append("尚无额度数据：Claude Code 下次回复后，状态栏会推送 5 小时 / 每周额度")
             }
-            let id = "claude-code:" + (identity.accountUuid ?? Redact.hash(dir))
+            // Old versions attached every capture in a directory to oauthAccount. Do not
+            // reuse that contaminated history. Without a verified account UUID, isolate
+            // history by session instead of mixing unrelated logins in the same directory.
+            let id: String
+            if let uuid = identity.accountUuid {
+                id = "claude-code:v2:" + uuid + ":" + (identity.organizationUuid ?? "unknown")
+            } else {
+                id = "claude-code:session:" + Redact.hash(dir + ":" + (latest?.session ?? "pending") + ":" + (identity.planLabel ?? ""))
+            }
             if let i = accounts.firstIndex(where: { $0.identity.reliablyMatches(identity) }) {
                 // Two config dirs logged into the same account: one quota pool, keep the freshest windows.
                 accounts[i].windows = mergeWindows(accounts[i].windows, latest?.windows ?? [])
@@ -131,5 +156,5 @@ func ageText(_ s: TimeInterval) -> String {
 extension ClaudeAuthResult {
     /// The login record identity regardless of mode (used ONLY to label a Desktop account whose
     /// UUID reliably matches; never to show quota for an API-mode Claude Code).
-    public var accountRecord: AccountIdentity? { identity ?? recordIdentity }
+    public var accountRecord: AccountIdentity? { recordIdentity ?? identity }
 }

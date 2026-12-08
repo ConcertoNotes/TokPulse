@@ -91,7 +91,7 @@ struct HeaderView: View {
             }
             .buttonStyle(.plain)
             .focusEffectDisabled()
-            .help("刷新（30 秒内重复点击只重新读取缓存）")
+            .help("重新读取本地数据；Code 额度在每次回复后自动同步（30 秒内重复点击使用缓存）")
         }
     }
 }
@@ -167,37 +167,47 @@ struct FooterView: View {
     var openSettings: () -> Void
 
     var body: some View {
-        let (level, text) = dataHealth
-        HStack(spacing: 6) {
-            Circle().fill(Theme.color(level)).frame(width: 6, height: 6)
-            Text(text).font(.system(size: 10.5)).foregroundStyle(.secondary)
-            Spacer()
-            Button(action: openSettings) {
-                Image(systemName: "gearshape").font(.system(size: 12.5))
-                    .frame(width: 22, height: 22).contentShape(Rectangle())
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            let (level, text) = dataHealth(now: context.date)
+            HStack(spacing: 6) {
+                Circle().fill(Theme.color(level)).frame(width: 6, height: 6)
+                Text(text).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                Spacer()
+                Button(action: openSettings) {
+                    Image(systemName: "gearshape").font(.system(size: 12.5))
+                        .frame(width: 22, height: 22).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .foregroundStyle(.secondary)
+                .help("设置")
             }
-            .buttonStyle(.plain)
-            .focusEffectDisabled()
-            .foregroundStyle(.secondary)
-            .help("设置")
+            .padding(.horizontal, 2)
         }
-        .padding(.horizontal, 2)
     }
 
-    private var dataHealth: (HealthLevel, String) {
+    private func dataHealth(now: Date) -> (HealthLevel, String) {
         guard let s = engine.snapshot else { return (.unknown, "等待数据") }
         if engine.lastError != nil { return (.critical, "本地数据库异常") }
-        if (s.claude.dataNotes + s.codex.dataNotes).contains(where: { $0.contains("索引") }) { return (.warning, "正在建立本地索引") }
-        let accounts = s.claude.accounts + s.codex.accounts
-        let expired = (s.claude.auth + s.codex.auth).contains { $0.mode == .expired }
-        if expired || (!accounts.isEmpty && s.health == .unknown) { return (.warning, "额度数据待更新") }
-        let age = Date().timeIntervalSince(engine.lastRefreshAt ?? s.generatedAt)
-        if age > 900 { return (.warning, "数据可能已过期 · \(Fmt.relative(engine.lastRefreshAt ?? s.generatedAt))更新") }
-        // TOKPULSE itself is current, but a quota source may lag (e.g. Claude Desktop's local record).
-        if let oldest = accounts.flatMap(\.windows).filter({ $0.isStale() }).map(\.observedAt).min() {
-            return (.warning, "额度为 \(Fmt.relative(oldest))的读数 · 非实时")
+        let family = s.family(engine.settings.selectedFamily)
+        if family.dataNotes.contains(where: { $0.contains("索引") }) { return (.warning, "正在建立本地索引") }
+        let selectedID = engine.settings.selectedClaudeAccountId
+        let account = family.selectedAccount(id: selectedID)
+        let source = account?.clients.first?.shortName ?? "额度"
+        if family.auth.contains(where: { $0.mode == .expired && account?.clients.contains($0.client) == true }) {
+            return (.warning, "\(source) 登录已过期 · 额度待更新")
         }
-        return (.ok, "已连接本地数据源 · 实时更新")
+        switch family.quotaReadStatus(selectedID: selectedID, now: now) {
+        case .none:
+            return (.ok, "本机用量 · 随日志更新")
+        case .waiting:
+            return (.warning, "\(source) 额度待更新")
+        case .stale(let at):
+            return (.warning, "\(source) · \(Fmt.relative(at, now: now))读数 · 非实时")
+        case .current(let at):
+            let suffix = account?.clients == [.claudeCode] ? "随回复同步" : "已同步"
+            return (.ok, "\(source) · \(Fmt.relative(at, now: now))更新 · \(suffix)")
+        }
     }
 }
 

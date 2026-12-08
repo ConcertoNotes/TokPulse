@@ -69,8 +69,7 @@ struct QuotaSection: View {
     let family: FamilySnapshot
 
     private var selected: AccountQuota {
-        let id = engine.settings.selectedClaudeAccountId
-        return family.accounts.first { $0.id == id } ?? family.accounts[0]
+        family.selectedAccount(id: engine.settings.selectedClaudeAccountId)!
     }
 
     var body: some View {

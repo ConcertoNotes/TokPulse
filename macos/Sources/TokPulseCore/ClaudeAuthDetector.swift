@@ -9,12 +9,15 @@ public struct ClaudeCLIStatus: Sendable, Equatable {
     public var loginExpiresAt: Date?
     public var subscriptionType: String?
     public var maskedEmail: String?
+    public var accountUuid: String?
+    public var organizationUuid: String?
 
     public static func parse(_ data: Data) -> ClaudeCLIStatus? {
         guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
         return ClaudeCLIStatus(loggedIn: o.bool("loggedIn"), authMethod: o.str("authMethod"), apiProvider: o.str("apiProvider"),
                                configDirectory: o.str("configDirectory"), loginExpiresAt: DateParse.flexible(o["loginExpiresAt"]),
-                               subscriptionType: o.str("subscriptionType"), maskedEmail: Redact.email(o.str("email")))
+                               subscriptionType: o.str("subscriptionType"), maskedEmail: Redact.email(o.str("email")),
+                               accountUuid: o.str("accountUuid"), organizationUuid: o.str("orgId"))
     }
 }
 
@@ -97,6 +100,7 @@ public struct ClaudeAuthResult: Sendable, Equatable {
     /// Local login record (non-secret ids) regardless of mode. Never used to show quota for
     /// this client; only to label a Claude Desktop account whose UUID reliably matches.
     public var recordIdentity: AccountIdentity? = nil
+    public var identityWarning: String? = nil
 }
 
 /// Pure decision logic — see AUTH_DETECTION.md for the full table. Unit-tested.
@@ -163,8 +167,9 @@ public enum ClaudeAuthResolver {
                     mode = only.mode; confidence = .observed
                     host = host ?? only.host; cloud = cloud ?? only.cloud
                 } else {
+                    let configuredLabel = modeLabel(mode: mode, cloud: cloud)
                     mode = .mixedMode; confidence = .observed
-                    notes.append("配置文件显示为「\(modeLabel(mode: mode, cloud: cloud))」，但正在运行的会话使用「\(only.mode.label)」")
+                    notes.append("配置文件显示为「\(configuredLabel)」，但正在运行的会话使用「\(only.mode.label)」")
                 }
             }
         }
@@ -198,14 +203,34 @@ public enum ClaudeAuthResolver {
                             maskedEmail: $0.maskedEmail, planLabel: Redact.planLabel($0.organizationType))
         }
         var identity: AccountIdentity? = nil
+        var identityWarning: String? = nil
         let officialInvolved = mode == .officialSubscription || mode == .expired ||
             (mode == .mixedMode && (observedModes.contains(.officialSubscription) || i.cli?.authMethod == "claude.ai"))
-        if officialInvolved, let a = i.account {
-            identity = AccountIdentity(accountUuid: a.accountUuid, organizationUuid: a.organizationUuid,
-                                       maskedEmail: a.maskedEmail ?? i.cli?.maskedEmail,
-                                       planLabel: Redact.planLabel(i.cli?.subscriptionType ?? a.organizationType))
+        if officialInvolved {
+            // A stored oauthAccount can outlive a login switch. In particular, the CLI may
+            // report the current Team subscription but echo an old Pro profile's email/org.
+            // Never fill the Code identity from that historical record (Desktop may use it).
+            if let cli = i.cli, cli.authMethod == "claude.ai" {
+                let plan = Redact.planLabel(cli.subscriptionType)
+                let storedPlan = Redact.planLabel(i.account?.organizationType)
+                let planConflict = plan != nil && storedPlan != nil &&
+                    plan?.split(separator: " ").first != storedPlan?.split(separator: " ").first
+                let echoesOldProfile = i.account != nil &&
+                    (cli.organizationUuid == nil || cli.organizationUuid?.lowercased() == i.account?.organizationUuid?.lowercased()) &&
+                    (cli.maskedEmail == nil || cli.maskedEmail == i.account?.maskedEmail)
+                if planConflict && echoesOldProfile {
+                    identity = AccountIdentity(planLabel: plan)
+                    identityWarning = "Claude Code 的当前套餐与本地账号资料不一致，已隐藏旧邮箱。额度随 Code 回复同步。"
+                } else {
+                    identity = AccountIdentity(accountUuid: cli.accountUuid, organizationUuid: cli.organizationUuid,
+                                               maskedEmail: cli.maskedEmail, planLabel: plan)
+                }
+            } else {
+                identity = AccountIdentity()
+                identityWarning = "已收到订阅额度，但当前会话的账号身份尚未确认。"
+            }
         }
-        return ClaudeAuthResult(state: state, identity: identity, recordIdentity: record)
+        return ClaudeAuthResult(state: state, identity: identity, recordIdentity: record, identityWarning: identityWarning)
     }
 
     static func modeLabel(mode: AuthMode, cloud: String?) -> String {
@@ -236,22 +261,34 @@ public struct ClaudeAuthCollector {
 
     public func runCLI(configDir: URL) -> ClaudeCLIStatus? {
         guard let exe = claudeExecutable else { return nil }
-        var env = ProcessInfo.processInfo.environment
-        if configDir.standardizedFileURL.path != paths.defaultClaudeConfigDir.standardizedFileURL.path {
-            env["CLAUDE_CONFIG_DIR"] = configDir.path
-        } else {
-            env.removeValue(forKey: "CLAUDE_CONFIG_DIR")
-        }
+        let env = inspectionEnvironment(ProcessInfo.processInfo.environment, configDir: configDir)
         // Run from a neutral directory so a project's .claude/settings.json does not leak in.
         guard let out = ProcessRunner.run(exe, ["auth", "status"], env: env, cwd: paths.appSupport, timeout: 6) else { return nil }
         return ClaudeCLIStatus.parse(out.stdout)
     }
 
+    /// The monitor's launcher environment does not describe a user's Claude terminal.
+    /// Let the CLI load this directory's own settings; actual terminal overrides are observed
+    /// inside the status line helper, where they really apply.
+    func inspectionEnvironment(_ inherited: [String: String], configDir: URL) -> [String: String] {
+        var env = inherited
+        for key in ClaudeSettingsEvidence.authKeys + [
+            "CLAUDE_CODE_ACCOUNT_UUID", "CLAUDE_CODE_ORGANIZATION_UUID", "CLAUDE_CODE_USER_EMAIL",
+            "CLAUDE_CODE_SUBSCRIPTION_TYPE", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+            "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_SESSION_ACCESS_TOKEN",
+            "CLAUDE_BG_AUTH_SNAPSHOT_PATH"
+        ] { env.removeValue(forKey: key) }
+        if configDir.standardizedFileURL.path != paths.defaultClaudeConfigDir.standardizedFileURL.path {
+            env["CLAUDE_CONFIG_DIR"] = configDir.path
+        } else {
+            env.removeValue(forKey: "CLAUDE_CONFIG_DIR")
+        }
+        return env
+    }
+
     public func settingsEvidence(configDir: URL) -> ClaudeSettingsEvidence {
         var e = ClaudeSettingsEvidence()
-        // Low → high precedence. Process env first (what a GUI-launched session would inherit).
-        let penv = ProcessInfo.processInfo.environment.filter { ClaudeSettingsEvidence.authKeys.contains($0.key) }
-        e.apply(env: penv, source: "进程环境变量")
+        // Low → high precedence, excluding the monitor's unrelated launcher environment.
         let user = JSON.object(at: configDir.appendingPathComponent("settings.json"))
         e.apply(env: ClaudeSettingsEvidence.env(of: user), source: "用户配置")
         if user?["apiKeyHelper"] != nil { e.apiKeyHelper = true; e.sources.append("用户配置 apiKeyHelper") }

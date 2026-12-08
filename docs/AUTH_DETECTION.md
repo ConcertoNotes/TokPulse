@@ -6,21 +6,24 @@
 ## 1. 原则
 
 1. 优先使用官方结构化输出：`claude auth status`（JSON；`authMethod ∈ none | claude.ai | oauth_token | api_key | api_key_helper | third_party`，`apiProvider`，`configDirectory`，`loginExpiresAt`）。
-2. **不能仅凭本地存在官方登录记录判断认证模式**：`~/.claude.json` 的 `oauthAccount`、Keychain 条目只作为身份标识来源，不作为"正在使用官方订阅"的证据。CLI 不可用时结果为 `unknown`。
+2. **不能仅凭本地存在官方登录记录判断认证模式**：`~/.claude.json` 的 `oauthAccount` 可能是旧登录记录，不作为"正在使用官方订阅"的证据，也不能直接贴到当前 Code 会话上。CLI 不可用、且没有有效会话观测时结果为 `unknown`。
 3. 不读取任何密钥值：环境变量与 settings 只记录"是否存在"以及 `ANTHROPIC_BASE_URL` 的**主机名**（IPv4 打码为 `a.b.*.*`）。
 4. 不执行 `apiKeyHelper` 或任何凭据辅助脚本；只记录"配置了 apiKeyHelper"。
 5. 桌面端无法知道每个终端的真实环境 → 用状态栏辅助程序在**会话内部**观测（子进程继承了该会话真实生效的环境），无法确认时显示 `mixedMode` / `unknown`，绝不宣称"全部会话都在用官方账号"。
 
 ## 2. 采集的输入（每个 Claude Code 配置目录一份）
 
+以下采集与身份修正规则以 macOS 实现为准。
+
 | 输入 | 来源 | 说明 |
 |---|---|---|
-| CLI 状态 | `claude auth status`，cwd 为 TOKPULSE 数据目录（避免项目 settings 泄入），`CLAUDE_CONFIG_DIR` 指向目标目录 | 实测：会应用用户 settings 的 `env`（例如 `ANTHROPIC_AUTH_TOKEN` 时返回 `authMethod=oauth_token`、`apiProvider=firstParty`，**本身不足以判断第三方**，必须结合 base URL） |
-| settings 证据 | 进程环境 → `<dir>/settings.json` → 企业托管 `/Library/Application Support/ClaudeCode/managed-settings.json`（Windows `C:\Program Files\ClaudeCode\managed-settings.json`），按优先级覆盖 | 键：`ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN / CLAUDE_CODE_USE_BEDROCK / _VERTEX / _FOUNDRY / CLAUDE_CODE_OAUTH_TOKEN`、`apiKeyHelper` |
+| CLI 状态 | `claude auth status`，cwd 为 TOKPULSE 数据目录（避免项目 settings 泄入），`CLAUDE_CONFIG_DIR` 指向目标目录；移除监控程序启动环境遗留的认证覆盖 | CLI 自己加载目标目录的 settings；终端的真实环境覆盖由会话内部的状态栏采集。否则从 API 环境启动监控程序，会把另一个普通终端的订阅误判为 API |
+| settings 证据 | `<dir>/settings.json` → 企业托管 `/Library/Application Support/ClaudeCode/managed-settings.json`，按优先级覆盖 | 键：`ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN / CLAUDE_CODE_USE_BEDROCK / _VERTEX / _FOUNDRY / CLAUDE_CODE_OAUTH_TOKEN`、`apiKeyHelper`；不把 TOKPULSE 自身的环境作为 Claude Code 配置 |
 | 项目覆盖 | `~/.claude.json` 的 `projects` 列表 → 各项目 `.claude/settings.json`、`.claude/settings.local.json` | 只看是否定义了上述键；桌面/文稿/下载/iCloud 中的项目默认跳过（避免 macOS 隐私弹窗），可在设置中开启 |
 | shell 覆盖 | `.zshrc/.zprofile/.zshenv/.bashrc/.bash_profile/.profile/fish config` 文本扫描 | 只记录变量名；同时从 `CLAUDE_CONFIG_DIR=...` 别名中发现额外配置目录（多账号） |
 | 会话观测 | `TOKPULSE/statusline/*.json`（6 小时内视为活跃） | `rate_limits.five_hour/seven_day` 出现 ⇒ 该会话确为 claude.ai 订阅；`spend_limit` ⇒ apps gateway；env 标记 ⇒ API/云 |
-| 身份 | `<dir 对应的 .claude.json>.oauthAccount` | `accountUuid`、`organizationUuid`、邮箱（立即脱敏）、`organizationType`（如 `claude_pro` → "Pro"，仅美化显示，不映射额度） |
+| Code 身份 | 当前 `claude auth status` 的 `email`、`orgId`、`subscriptionType`，以及可选的 `accountUuid` | 不用历史 `oauthAccount` 补齐。实测 CLI 可同时返回当前 Team 套餐与旧 Pro 档案的邮箱/组织；套餐冲突且身份仍与旧档案一致时，只显示 Team、隐藏旧邮箱/UUID，并提示资料不一致 |
+| 历史身份 | `<dir 对应的 .claude.json>.oauthAccount` | 仅保留作 Desktop 的可靠 UUID 匹配标签；不把 Code 的新套餐转贴到 Desktop 上 |
 
 配置目录发现：默认 `~/.claude`、进程 `CLAUDE_CONFIG_DIR`、shell 别名中的 `CLAUDE_CONFIG_DIR=`、状态栏捕获中出现的目录。
 
@@ -44,7 +47,7 @@
 - **项目覆盖** 存在且当前为官方订阅 → `mixedMode`（"N 个项目覆盖了认证方式"）。
 - **shell 中导出认证变量** 且当前为官方订阅、无会话观测 → `mixedMode`（"终端环境变量可能覆盖官方订阅"）。
 
-身份只在官方订阅参与时附带（`identity`）；`recordIdentity` 仅用于给 UUID **可靠匹配**的 Claude Desktop 账号贴标签，绝不用于展示 API 模式下的历史官方账号额度。
+身份只在官方订阅参与时附带（`identity`）；无法确认身份时也可以展示匿名 Code 额度卡片。`recordIdentity` 仅用于给 UUID **可靠匹配**的 Claude Desktop 账号贴标签，绝不用于展示 API 模式下的历史官方账号额度。没有可靠账号 UUID 时，额度历史按会话隔离，避免同一配置目录下切换账号后混入另一个账号的曲线与预测。
 
 ## 4. Claude Desktop（独立检测）
 
@@ -70,6 +73,8 @@
 ## 6. 运行时变化
 
 FSEvents 监听配置目录与 `~/.codex`；`settings*.json`、`.credentials.json`、`auth.json`、`config.toml`、`.claude.json` 变化 → 2 s 去抖 → 重新判定 → 快照内容变化时 UI 立即更新。`~/.claude.json`、Desktop 配置在面板打开与 5 分钟心跳时比较 mtime。
+
+macOS 每次收到状态栏捕获都会从已采集的配置输入重新运行完整判定，不再仅修改 `mode` 而遗漏身份、混合模式与说明。面板打开时，距上次身份查询超过 60 秒则再查询；后台心跳也校验身份，覆盖仅在系统凭据存储中发生的登录变更。
 
 ## 7. 本机实测（2026-12-06）
 

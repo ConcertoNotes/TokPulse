@@ -270,6 +270,7 @@ public struct AccountQuota: Codable, Equatable, Sendable, Identifiable {
     public var displayTitle: String {
         if let e = identity.maskedEmail { return e }
         if let s = identity.shortId { return "账号 …\(s)" }
+        if clients == [.claudeCode] { return "Claude Code" }
         return "官方账号"
     }
 }

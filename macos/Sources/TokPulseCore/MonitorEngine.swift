@@ -77,6 +77,7 @@ public final class EngineWorker: @unchecked Sendable {
     private var alertState: [String: String] = [:]
     private var timerMinutes = 0
     private(set) var claudeResults: [(ClaudeAuthResult, URL)] = []
+    private var claudeInputs: [(ClaudeAuthInputs, URL)] = []
     private var codexAccount: CodexAppServer.Account?
     private var codexLiveWindows: [QuotaWindow] = []
     private var codexLiveAt: Date?
@@ -146,7 +147,8 @@ public final class EngineWorker: @unchecked Sendable {
     func panelWillOpen() {
         queue.async { [self] in
             checkPolledFiles()
-            if let at = codexLiveAt, Date().timeIntervalSince(at) < min(liveTTL, 300) { return }
+            if lastAuthRunAt.map({ Date().timeIntervalSince($0) >= 60 }) ?? true { detectAuth(force: false) }
+            if let at = codexLiveAt, Date().timeIntervalSince(at) < min(liveTTL, 300) { recompute(); return }
             if settings.refreshIntervalMinutes <= 0 { recompute(); return }   // manual: only the refresh button queries
             refreshCodexLive(force: false)
             recompute()
@@ -198,6 +200,7 @@ public final class EngineWorker: @unchecked Sendable {
         t.setEventHandler { [weak self] in
             guard let self else { return }
             self.checkPolledFiles()
+            self.detectAuth(force: false)
             if !manual && self.settings.codexLiveQuery { self.refreshCodexLive(force: false) }
             self.recompute()
         }
@@ -233,14 +236,19 @@ public final class EngineWorker: @unchecked Sendable {
                     recompute()
                 }
             }
-            if authRelevant { scheduleAuth() } else if statusLine { scheduleRecompute() }
+            if authRelevant { scheduleAuth() } else if statusLine {
+                let dirs = Set(configDirs.map(\.path))
+                if StatusLineReader(dir: paths.statusLineDir).records().contains(where: { !dirs.contains($0.configDir) }) {
+                    scheduleAuth()
+                } else { scheduleRecompute() }
+            }
         }
     }
 
     /// A few single files outside the watched trees (Desktop state, ~/.claude.json, managed
     /// settings), compared by mtime on panel open and on the heartbeat — a handful of stat calls.
     private func checkPolledFiles() {
-        let files = [paths.home.appendingPathComponent(".claude.json"),
+        let files = configDirs.map { paths.claudeGlobalState(for: $0) } + [
                      paths.claudeDesktopDir.appendingPathComponent("config.json"),
                      paths.claudeDesktopDir.appendingPathComponent("plan-usage-history.json"),
                      TokPulsePaths.managedClaudeSettings]
@@ -280,7 +288,7 @@ public final class EngineWorker: @unchecked Sendable {
         let collector = ClaudeAuthCollector(paths: paths, claudeExecutable: claudeExe)
         let sessions = StatusLineReader(dir: paths.statusLineDir).records()
         let shell = ShellProfileScan.scan(home: paths.home)
-        var results: [(ClaudeAuthResult, URL)] = []
+        var inputsByDir: [(ClaudeAuthInputs, URL)] = []
         for dir in collector.configDirectories(sessions: sessions, shell: shell) {
             let proj = collector.projectOverrides(configDir: dir, includeProtected: settings.scanProtectedProjectFolders)
             var inputs = ClaudeAuthInputs(
@@ -290,9 +298,10 @@ public final class EngineWorker: @unchecked Sendable {
                 projectOverrides: proj.overrides,
                 shellOverrides: shell.overriddenVars, sessions: sessions)
             inputs.skippedProtectedProjects = proj.skipped
-            results.append((ClaudeAuthResolver.resolve(inputs), dir))
+            inputsByDir.append((inputs, dir))
         }
-        claudeResults = results
+        claudeInputs = inputsByDir
+        claudeResults = inputsByDir.map { (ClaudeAuthResolver.resolve($0.0), $0.1) }
         ensureStatusLines()
     }
 
@@ -336,14 +345,14 @@ public final class EngineWorker: @unchecked Sendable {
         // Claude: live status line captures are re-applied on every recompute (no CLI run).
         var claudeAuth: [AuthState] = []
         var codeInputs: [(result: ClaudeAuthResult, captures: [StatusLineRecord])] = []
-        for (r, dir) in claudeResults {
-            // Re-resolve cheaply with fresh sessions: only the session overlay can change here.
-            var res = r
-            let live = sessions.filter { $0.configDir == dir.path }
-            if let m = Set(live.filter { now.timeIntervalSince($0.capturedAt) < ClaudeAuthResolver.activeSessionWindow }.compactMap { $0.observedMode?.mode }).first,
-               res.state.mode == .unknown || res.state.mode == .loggedOut {
-                res.state.mode = m; res.state.confidence = .observed
-            }
+        // Re-run the complete pure resolver. A new official capture must update identity as
+        // well as mode immediately, without waiting for another CLI invocation or restart.
+        claudeResults = claudeInputs.map { saved, dir in
+            var inputs = saved
+            inputs.sessions = sessions; inputs.now = now
+            return (ClaudeAuthResolver.resolve(inputs), dir)
+        }
+        for (res, _) in claudeResults {
             claudeAuth.append(res.state)
             codeInputs.append((res, sessions))
         }
