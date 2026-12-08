@@ -44,6 +44,8 @@ cd windows
 .\scripts\perf.ps1               # 进程树内存 / CPU 实测
 ```
 
+WinUI 应用即使使用独立安装程序，也需要保留 `EnableMsixTooling=true` 来生成资源索引；`WindowsPackageType=None` 仍表示不生成 MSIX。GitHub Actions 会实际安装 Windows 安装包，打开、关闭并重新打开设置，检查控件和截图；失败时可下载 `Windows-settings-ui` 查看诊断。
+
 ### 发布新版
 
 修改根目录的 `VERSION`，提交后推送同版本的 `v` 标签，例如 `v0.1.2`。GitHub Actions 在两个平台完成测试和打包后才发布 Release，并附上 `SHA256SUMS.txt`。

@@ -33,6 +33,7 @@ public static class SettingsUiNative {
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
   static Info Describe(IntPtr window) {
     var title = new StringBuilder(512); var cls = new StringBuilder(256); Rect rect;
@@ -131,12 +132,19 @@ function Open-Settings {
 }
 try {
   if (Get-Process TokPulse -ErrorAction SilentlyContinue) { throw "Another TOKPULSE instance is already running." }
+  # The hosted runner's console covers the screen. Keep fullscreen detection from
+  # intentionally hiding the pet when focus returns to that console after close.
+  $dataDirectory = Join-Path $env:LOCALAPPDATA 'TOKPULSE'
+  $null = New-Item -ItemType Directory -Force $dataDirectory
+  '{"hideInFullscreen":false}' | Set-Content -Encoding UTF8 (Join-Path $dataDirectory 'settings.json')
   $assembly = [Reflection.AssemblyName]::GetAssemblyName((Join-Path (Split-Path $AppPath) "TokPulse.dll"))
   Write-Host "Testing $AppPath version $($assembly.Version)"
   $appProcess = Start-Process -FilePath $AppPath -PassThru
   foreach ($attempt in 1..2) {
     $settings = Open-Settings
     Write-Host "Settings window found: $($settings.Handle), attempt $attempt"
+    # Fit the window on the hosted runner's small desktop before taking a screenshot.
+    $null = [SettingsUiNative]::SetWindowPos([IntPtr]$settings.Handle, [IntPtr]0, 10, 10, 560, 600, 0x0004)
     Start-Sleep -Seconds 3
     $colors = Save-State "settings-$attempt" $settings
     $heading = @(Get-Elements $settings | Where-Object { $_.Current.Name -eq "健康状态" -and -not $_.Current.IsOffscreen })
