@@ -93,6 +93,22 @@ jobs:
       - name: Test, build and package Windows x64
         working-directory: windows
         run: ./scripts/build.ps1 -RequireInstaller
+      - name: Install and test the Windows settings window
+        shell: powershell
+        run: |
+          $results = New-Item -ItemType Directory -Force windows/dist/settings-ui
+          $setup = Resolve-Path 'windows/dist/TOKPULSE-${{ needs.version.outputs.version }}-Windows-x64-Setup.exe'
+          $log = Join-Path $results.FullName 'install.log'
+          $installer = Start-Process $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/LOG=`"$log`"") -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Installer failed with exit code $($installer.ExitCode)" }
+          $source = [IO.File]::ReadAllText((Join-Path $pwd 'windows/scripts/test-settings-ui.ps1'), [Text.Encoding]::UTF8)
+          & ([scriptblock]::Create($source)) -AppPath "$env:LOCALAPPDATA\Programs\TOKPULSE\TokPulse.exe" -OutputDirectory $results.FullName
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Windows-settings-ui
+          path: windows/dist/settings-ui
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v7
         with:
           name: TOKPULSE-Windows-x64

@@ -31,6 +31,7 @@ WizardStyle=modern
 ArchitecturesAllowed={#Arch}compatible
 ArchitecturesInstallIn64BitMode={#Arch}compatible
 CloseApplications=yes
+AppMutex=Local\TokPulse.SingleInstance
 
 [Languages]
 Name: "chs"; MessagesFile: "{#ChineseMessages}"

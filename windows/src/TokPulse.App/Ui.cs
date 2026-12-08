@@ -1,6 +1,7 @@
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
@@ -157,6 +158,7 @@ internal static class Ui
             CornerRadius = new CornerRadius(14), Background = Brush(Fill(0.07)), BorderThickness = new Thickness(0),
         };
         ToolTipService.SetToolTip(b, tip);
+        AutomationProperties.SetName(b, tip);
         b.Click += (_, _) => onClick();
         return b;
     }
