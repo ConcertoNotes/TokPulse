@@ -16,13 +16,12 @@ jobs:
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v6
-      - name: Download published Windows application
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TEST_RELEASE: ${{ inputs.release_tag || 'v0.1.3' }}
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+      - name: Build instrumented Windows application
         run: |
-          gh release download $env:TEST_RELEASE --repo $env:GITHUB_REPOSITORY --pattern '*Windows-x64.zip' --dir published
-          Expand-Archive (Get-ChildItem published/*.zip | Select-Object -First 1).FullName -DestinationPath published/app
+          dotnet publish windows/src/TokPulse.App -c Release -r win-x64 -p:Platform=x64 --self-contained true -o published/app
       - name: Open settings and capture its rendered UI
         shell: powershell
         run: |

@@ -139,12 +139,15 @@ try {
   Write-Host "PASS: packaged TOKPULSE rendered its settings after opening from the panel."
 } finally {
   if ($null -ne $appProcess) {
-    Write-Host "App exited: $($appProcess.HasExited); exit code: $($appProcess.ExitCode)"
+    if ($appProcess.HasExited) { Write-Host "App exited with code $($appProcess.ExitCode)" }
+    else { Write-Host "App is still running" }
     [SettingsUiNative]::Windows($appProcess.Id) | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 (Join-Path $OutputDirectory "final-windows.json")
     if (-not $appProcess.HasExited) { Stop-Process -Id $appProcess.Id -Force }
   }
   $errorLog = Join-Path $env:LOCALAPPDATA "TOKPULSE\settings-error.log"
   if (Test-Path $errorLog) { Copy-Item $errorLog $OutputDirectory }
+  $uiErrorLog = Join-Path $env:LOCALAPPDATA "TOKPULSE\ui-error.log"
+  if (Test-Path $uiErrorLog) { Copy-Item $uiErrorLog $OutputDirectory }
   Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-4) } -ErrorAction SilentlyContinue |
     Where-Object { $_.ProviderName -in '.NET Runtime', 'Application Error', 'Windows Error Reporting' } |
     Format-List TimeCreated, ProviderName, Message | Out-File (Join-Path $OutputDirectory 'events.txt') -Encoding UTF8

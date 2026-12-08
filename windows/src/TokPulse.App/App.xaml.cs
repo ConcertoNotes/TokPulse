@@ -29,7 +29,20 @@ public partial class App : Application
     public TokPulsePaths Paths => _paths;
     internal UpdateController Updates { get; private set; } = null!;
 
-    public App() => InitializeComponent();
+    public App()
+    {
+        UnhandledException += (_, e) =>
+        {
+            try
+            {
+                var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TOKPULSE");
+                Directory.CreateDirectory(directory);
+                File.WriteAllText(Path.Combine(directory, "ui-error.log"), $"{DateTimeOffset.UtcNow:O}\n{e.Message}\n{e.Exception}");
+            }
+            catch { }
+        };
+        InitializeComponent();
+    }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
