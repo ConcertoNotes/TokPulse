@@ -81,6 +81,10 @@ public partial class App : Application
         _engine.Start();
         Updates = new UpdateController(_ui);
         Updates.Start();
+        var commandLine = Environment.GetCommandLineArgs();
+        var readyIndex = Array.IndexOf(commandLine, "--update-ready");
+        if (readyIndex >= 0 && readyIndex + 1 < commandLine.Length)
+            try { File.WriteAllText(commandLine[readyIndex + 1], "ready"); } catch { }
     }
 
     private bool _notificationsReady;

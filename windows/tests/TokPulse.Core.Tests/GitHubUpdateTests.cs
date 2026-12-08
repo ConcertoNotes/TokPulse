@@ -11,8 +11,9 @@ public sealed class GitHubUpdateTests
         tag_name = "v0.10.0", draft = false, prerelease = preview,
         assets = new[]
         {
-            new { name = "TOKPULSE-0.10.0-Windows-x64-Setup.exe", state = "uploaded" },
-            new { name = "TOKPULSE-0.10.0-Windows-x64.zip", state = "uploaded" },
+            new { id = 1, size = 500, name = "TOKPULSE-0.10.0-Windows-x64-Setup.exe", state = "uploaded" },
+            new { id = 2, size = 500, name = "TOKPULSE-0.10.0-Windows-x64.zip", state = "uploaded" },
+            new { id = 3, size = 200, name = "SHA256SUMS.txt", state = "uploaded" },
         },
     });
 

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using TokPulse.Core;
@@ -12,6 +11,8 @@ internal sealed class UpdateController
     private bool _checking;
     private bool _manualFeedback;
     private bool _stopped;
+    private CancellationTokenSource? _installation;
+    private UpdateProgressWindow? _progressWindow;
     public string InstalledVersion => _installed.ToString(3);
 
     public UpdateController(DispatcherQueue queue)
@@ -28,12 +29,18 @@ internal sealed class UpdateController
         };
     }
 
-    public void Start() => _timer.Start();
+    public void Start()
+    {
+        if (Environment.GetCommandLineArgs().Contains("--update-failed"))
+            Show("更新未完成", "已重新打开原版本，可以继续使用并稍后重试。更新日志保存在数据目录的 updates 文件夹。");
+        _timer.Start();
+    }
 
     public void Stop()
     {
         _stopped = true;
         _timer.Stop();
+        _installation?.Cancel();
     }
 
     public async Task CheckAsync(bool manual)
@@ -41,11 +48,13 @@ internal sealed class UpdateController
         _manualFeedback |= manual;
         if (_checking || _stopped) return;
         _checking = true;
+        var installing = false;
         try
         {
             var architecture = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
-            bool portable = !Directory.EnumerateFiles(AppContext.BaseDirectory, "unins*.exe").Any();
-            var update = await GitHubUpdate.CheckAsync(_installed, architecture, portable);
+            // The ZIP permits an atomic swap for installed and portable editions alike;
+            // the updater retains uninstall files and existing local settings.
+            var update = await GitHubUpdate.CheckAsync(_installed, architecture, portable: true);
             if (_stopped) return;
             if (update is null)
             {
@@ -55,27 +64,56 @@ internal sealed class UpdateController
             var app = App.Current;
             if (!_manualFeedback && app.Settings.LastOfferedUpdateVersion == update.Version) return;
 
-            var package = portable ? "Windows 便携版" : "Windows 安装包";
-            bool download = Confirm($"发现 TOKPULSE {update.Version}", $"当前版本 {InstalledVersion}。要打开 GitHub 下载新的{package}吗？");
+            bool download = Confirm($"发现 TOKPULSE {update.Version}", $"当前版本 {InstalledVersion}。是否更新并重启？\n\n将自动下载并安装新版，完成后重新启动。设置和用量记录会保留。");
             app.Settings.LastOfferedUpdateVersion = update.Version;
             app.Settings.Save(app.Paths.SettingsFile);
-            if (download) OpenDownload(update.DownloadUri);
+            if (download)
+            {
+                installing = true;
+                await InstallAsync(update);
+            }
         }
+        catch (OperationCanceledException) { }
         catch (Exception error)
         {
-            if (_manualFeedback && !_stopped)
+            if ((_manualFeedback || installing) && !_stopped)
             {
-                var detail = error is InvalidOperationException ? error.Message : "暂时无法读取 GitHub Releases，请稍后重试。";
-                if (Confirm("无法检查更新", $"{detail}\n\n要打开 GitHub Releases 吗？")) OpenDownload(GitHubUpdate.ReleasesPage);
+                var detail = error is InvalidOperationException ? error.Message : "请检查网络、GitHub 登录和安装目录权限后重试。";
+                Show(installing ? "更新未完成" : "无法检查更新", $"{detail}\n\n当前版本可以继续使用。");
             }
         }
         finally { _checking = false; _manualFeedback = false; }
     }
 
-    private static void OpenDownload(Uri uri)
+    private async Task InstallAsync(GitHubUpdate update)
     {
-        try { Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })?.Dispose(); }
-        catch { Show("无法打开下载链接", $"可以在 GitHub Releases 下载更新。\n\n{GitHubUpdate.ReleasesPage}"); }
+        using var cancel = new CancellationTokenSource();
+        _installation = cancel;
+        _progressWindow = new UpdateProgressWindow(() => cancel.Cancel());
+        _progressWindow.Activate();
+        var progress = new Progress<UpdateProgress>(value => _progressWindow?.Report(value));
+        WindowsUpdateInstaller.Plan? plan = null;
+        try
+        {
+            plan = await WindowsUpdateInstaller.PrepareAsync(update, AppContext.BaseDirectory,
+                Path.Combine(App.Current.Paths.AppData, "updates"), progress, cancel.Token);
+            cancel.Token.ThrowIfCancellationRequested();
+            _progressWindow.SetInstalling();
+            await WindowsUpdateInstaller.StartHelperAsync(plan, AppContext.BaseDirectory, CancellationToken.None);
+            _installation = null;
+            _progressWindow.Finish();
+            _progressWindow = null;
+            App.Current.Quit();
+        }
+        catch
+        {
+            if (plan is not null) WindowsUpdateInstaller.Discard(plan);
+            throw;
+        }
+        finally
+        {
+            _progressWindow?.Finish(); _progressWindow = null; _installation = null;
+        }
     }
 
     private const uint Information = 0x40, Foreground = 0x10000, YesNo = 0x4, DefaultNo = 0x100;

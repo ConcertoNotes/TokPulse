@@ -109,6 +109,19 @@ jobs:
           name: Windows-settings-ui
           path: windows/dist/settings-ui
           if-no-files-found: warn
+      - name: Verify automatic update and restart
+        shell: powershell
+        run: |
+          $source = [IO.File]::ReadAllText((Join-Path $pwd 'windows/scripts/test-self-update.ps1'), [Text.Encoding]::UTF8)
+          & ([scriptblock]::Create($source)) -AppPath "$env:LOCALAPPDATA\Programs\TOKPULSE\TokPulse.exe" -PackagePath 'windows/dist/TOKPULSE-${{ needs.version.outputs.version }}-Windows-x64.zip' -Version '${{ needs.version.outputs.version }}'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Windows-update-test
+          path: |
+            windows/dist/update-test/result.txt
+            windows/dist/update-test/error.txt
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v7
         with:
           name: TOKPULSE-Windows-x64

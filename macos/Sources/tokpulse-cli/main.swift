@@ -23,6 +23,10 @@ func printJSON<T: Encodable>(_ v: T) {
 }
 
 switch cmd {
+case "apply-update":
+    guard let file = arg("--plan") else { exit(2) }
+    let status = await MacUpdateInstaller.apply(planFile: URL(fileURLWithPath: file))
+    exit(status)
 case "usage":
     let store = try UsageStore(url: dbURL)
     let ingestor = UsageIngestor(store: store, pricing: .bundled)

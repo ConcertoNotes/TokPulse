@@ -22,6 +22,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         engine.start()
         updates.start()
 
+        // The updater keeps the previous bundle until the replacement reaches this point.
+        if let index = CommandLine.arguments.firstIndex(of: "--update-ready"), index + 1 < CommandLine.arguments.count {
+            try? Data().write(to: URL(fileURLWithPath: CommandLine.arguments[index + 1]), options: .atomic)
+        }
+
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.engine.pause() }

@@ -6,7 +6,8 @@ final class GitHubUpdateTests: XCTestCase {
     private func release(prerelease: Bool = false, state: String = "uploaded") -> Data {
         Data("""
         {"tag_name":"v0.10.0","draft":false,"prerelease":\(prerelease),
-         "assets":[{"name":"TOKPULSE-0.10.0-macOS-universal.dmg","state":"\(state)"}]}
+         "assets":[{"id":1,"size":500,"name":"TOKPULSE-0.10.0-macOS-universal.dmg","state":"\(state)"},
+                   {"id":2,"size":200,"name":"SHA256SUMS.txt","state":"uploaded"}]}
         """.utf8)
     }
 

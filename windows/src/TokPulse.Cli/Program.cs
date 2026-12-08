@@ -7,6 +7,8 @@ string? Arg(string n) { var i = Array.IndexOf(args, n); return i >= 0 && i + 1 <
 var paths = TokPulsePaths.ForCurrentOS(Arg("--app-data"));
 switch (args.FirstOrDefault() ?? "snapshot")
 {
+    case "apply-update":
+        return await WindowsUpdateInstaller.ApplyAsync(Arg("--plan") ?? throw new ArgumentException("Missing update plan"));
     case "snapshot":
         var w = new EngineWorker(paths, Arg("--helper"), AppSettings.Load(paths.SettingsFile));
         var sw = System.Diagnostics.Stopwatch.StartNew();

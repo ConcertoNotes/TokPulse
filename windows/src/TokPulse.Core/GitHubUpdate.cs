@@ -4,7 +4,8 @@ using System.Text.Json.Serialization;
 
 namespace TokPulse.Core;
 
-public sealed record GitHubUpdate(string Version, Uri DownloadUri)
+public sealed record GitHubUpdate(string Version, Uri DownloadUri, GitHubUpdate.Asset Package,
+                                  GitHubUpdate.Asset Checksums, bool RequiresAuthentication = false)
 {
     public const string Repository = "ConcertoNotes/TokPulse";
     public static readonly Uri ReleasesPage = new($"https://github.com/{Repository}/releases");
@@ -23,7 +24,7 @@ public sealed record GitHubUpdate(string Version, Uri DownloadUri)
             var authorizedJson = await Task.Run(ReadWithGitHubCli).ConfigureAwait(false);
             if (authorizedJson is null)
                 throw new InvalidOperationException($"请安装 GitHub CLI 并运行 gh auth login，使用有权访问 {Repository} 的账号。");
-            return Find(authorizedJson, installed, architecture, portable);
+            return Find(authorizedJson, installed, architecture, portable) is { } update ? update with { RequiresAuthentication = true } : null;
         }
         response.EnsureSuccessStatusCode();
         return Find(await response.Content.ReadAsStringAsync().ConfigureAwait(false), installed, architecture, portable);
@@ -42,10 +43,12 @@ public sealed record GitHubUpdate(string Version, Uri DownloadUri)
         var version = published.ToString(3);
         var suffix = portable ? ".zip" : "-Setup.exe";
         var asset = $"TOKPULSE-{version}-Windows-{architecture}{suffix}";
-        if (release.Assets?.Any(a => a.Name == asset && a.State == "uploaded") != true)
+        var package = release.Assets?.FirstOrDefault(a => a.Name == asset && a.State == "uploaded" && a.Id > 0 && a.Size > 0);
+        var checksums = release.Assets?.FirstOrDefault(a => a.Name == "SHA256SUMS.txt" && a.State == "uploaded" && a.Id > 0 && a.Size > 0 && a.Size < 65536);
+        if (package is null || checksums is null)
             throw new InvalidOperationException("新版暂时没有适合本机的 Windows 安装包。");
 
-        return new GitHubUpdate(version, new Uri($"{ReleasesPage}/download/{tag}/{asset}"));
+        return new GitHubUpdate(version, new Uri($"{ReleasesPage}/download/{tag}/{asset}"), package, checksums);
     }
 
     private static bool TryParseVersion(string text, out Version version)
@@ -59,10 +62,15 @@ public sealed record GitHubUpdate(string Version, Uri DownloadUri)
         return false;
     }
 
-    private static string? ReadWithGitHubCli()
+    internal static string? LocateGitHubCli()
     {
         var standardPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "GitHub CLI", "gh.exe");
-        var gh = File.Exists(standardPath) ? standardPath : ProcessRunner.Locate("gh", Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        return File.Exists(standardPath) ? standardPath : ProcessRunner.Locate("gh", Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+    }
+
+    private static string? ReadWithGitHubCli()
+    {
+        var gh = LocateGitHubCli();
         if (gh is null) return null;
         var environment = new Dictionary<string, string?> { ["GH_PROMPT_DISABLED"] = "1" };
         var result = ProcessRunner.Run(gh, new[] { "api", "--hostname", "github.com", Endpoint }, environment, null, TimeSpan.FromSeconds(12));
@@ -73,5 +81,6 @@ public sealed record GitHubUpdate(string Version, Uri DownloadUri)
                                   [property: JsonPropertyName("draft")] bool Draft,
                                   [property: JsonPropertyName("prerelease")] bool Prerelease,
                                   [property: JsonPropertyName("assets")] Asset[]? Assets);
-    private sealed record Asset([property: JsonPropertyName("name")] string Name, [property: JsonPropertyName("state")] string State);
+    public sealed record Asset([property: JsonPropertyName("id")] long Id, [property: JsonPropertyName("name")] string Name,
+                               [property: JsonPropertyName("size")] long Size, [property: JsonPropertyName("state")] string State);
 }

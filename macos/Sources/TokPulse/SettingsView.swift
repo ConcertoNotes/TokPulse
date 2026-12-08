@@ -76,7 +76,7 @@ struct SettingsView: View {
                 HStack {
                     Text("当前版本 \(updates.installedVersion ?? "—")")
                     Spacer()
-                    Button(updates.isChecking ? "正在检查…" : "检查更新…", action: updates.checkManually)
+                    Button(updates.buttonTitle, action: updates.checkManually)
                         .disabled(updates.isChecking)
                 }
                 Toggle("登录时启动", isOn: $launchAtLogin)

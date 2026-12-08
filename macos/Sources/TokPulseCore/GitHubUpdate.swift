@@ -6,6 +6,16 @@ public struct GitHubUpdate: Sendable {
 
     public let version: String
     public let downloadURL: URL
+    public let package: Asset
+    public let checksums: Asset
+    public let requiresAuthentication: Bool
+
+    public struct Asset: Decodable, Sendable {
+        public let id: Int64
+        public let name: String
+        public let size: Int64
+        public let state: String
+    }
 
     public enum CheckError: LocalizedError {
         case unknownVersion, accessRequired, unavailable, missingInstaller
@@ -43,13 +53,13 @@ public struct GitHubUpdate: Sendable {
                 return result?.status == 0 ? result?.stdout : nil
             }.value
             guard let authorizedData else { throw CheckError.accessRequired }
-            return try update(in: authorizedData, after: currentVersion)
+            return try update(in: authorizedData, after: currentVersion, requiresAuthentication: true)
         default:
             throw CheckError.unavailable
         }
     }
 
-    static func update(in data: Data, after currentVersion: String) throws -> GitHubUpdate? {
+    static func update(in data: Data, after currentVersion: String, requiresAuthentication: Bool = false) throws -> GitHubUpdate? {
         let release = try JSONDecoder().decode(Release.self, from: data)
         guard !release.draft, !release.prerelease else { return nil }
         let tag = release.tag_name
@@ -60,11 +70,13 @@ public struct GitHubUpdate: Sendable {
         guard current.lexicographicallyPrecedes(published) else { return nil }
 
         let name = "TOKPULSE-\(version)-macOS-universal.dmg"
-        guard release.assets.contains(where: { $0.name == name && $0.state == "uploaded" }) else {
+        guard let package = release.assets.first(where: { $0.name == name && $0.state == "uploaded" && $0.id > 0 && $0.size > 0 }),
+              let checksums = release.assets.first(where: { $0.name == "SHA256SUMS.txt" && $0.state == "uploaded" && $0.id > 0 && $0.size > 0 && $0.size < 65536 }) else {
             throw CheckError.missingInstaller
         }
         let url = releasesPage.appendingPathComponent("download").appendingPathComponent(tag).appendingPathComponent(name)
-        return GitHubUpdate(version: version, downloadURL: url)
+        return GitHubUpdate(version: version, downloadURL: url, package: package, checksums: checksums,
+                            requiresAuthentication: requiresAuthentication)
     }
 
     private static func versionParts(_ version: String) -> [UInt32]? {
@@ -74,7 +86,6 @@ public struct GitHubUpdate: Sendable {
     }
 
     private struct Release: Decodable {
-        struct Asset: Decodable { let name: String; let state: String }
         let tag_name: String
         let draft: Bool
         let prerelease: Bool
