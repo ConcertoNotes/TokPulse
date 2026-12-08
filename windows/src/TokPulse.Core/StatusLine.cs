@@ -114,13 +114,16 @@ public sealed class StatusLineInstaller
         $"\"{_helperPath.Replace("\\", "/")}\" --config-dir \"{dir.Replace("\\", "/")}\"";
 
     private JsonObject LoadChains() => Json.Load(_paths.StatusLineChainFile).Obj("chains") is { } c ? (JsonObject)c.DeepClone() : new JsonObject();
+    private static string ChainKey(JsonObject chains, string dir) =>
+        chains.Select(c => c.Key).FirstOrDefault(key => TokPulsePaths.PathEq(key, dir)) ?? dir;
     private void SaveChains(JsonObject chains) =>
         Json.WriteAtomically(_paths.StatusLineChainFile, new JsonObject { ["schema"] = "tokpulse.statusline-chain/1", ["chains"] = chains });
 
     public State GetState(string dir)
     {
         var ours = IsOurs(Json.Load(SettingsPath(dir)).Obj("statusLine"));
-        var chain = LoadChains().Obj(dir);
+        var chains = LoadChains();
+        var chain = chains.Obj(ChainKey(chains, dir));
         return (ours, chain is not null) switch
         {
             (true, true) => chain!["original"] is JsonObject ? State.InstalledChained : State.Installed,
@@ -157,7 +160,7 @@ public sealed class StatusLineInstaller
         if (!HelperLooksStable) return errors;
         foreach (var dir in configDirs)
         {
-            if (optedOut.Contains(dir) || !Directory.Exists(dir)) continue;
+            if (optedOut.Any(d => TokPulsePaths.PathEq(d, dir)) || !Directory.Exists(dir)) continue;
             var st = GetState(dir);
             var install = st is State.NotInstalled or State.Inconsistent || (st != State.Replaced && NeedsPathUpdate(dir));
             if (!install) continue;
@@ -178,14 +181,25 @@ public sealed class StatusLineInstaller
         }
         var existing = settings.Obj("statusLine");
         var chains = LoadChains();
-        if (!IsOurs(existing) || chains.Obj(dir) is null)
+        var key = ChainKey(chains, dir);
+        var chainChanged = false;
+        if (!IsOurs(existing) || chains.Obj(key) is null)
         {
             // Fresh install, or our command without a chain record (repair: nothing to restore).
             var entry = new JsonObject { ["installedAt"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds() };
             if (existing is not null && !IsOurs(existing)) entry["original"] = existing.DeepClone();
-            chains[dir] = entry;
-            SaveChains(chains);
+            chains[key] = entry;
+            chainChanged = true;
         }
+        // The helper looks up the command's --config-dir. Keep its key in sync when repairing
+        // an older installation that used another spelling of the same directory.
+        if (key != dir)
+        {
+            chains[dir] = chains[key]!.DeepClone();
+            chains.Remove(key);
+            chainChanged = true;
+        }
+        if (chainChanged) SaveChains(chains);
         var line = existing is not null ? (JsonObject)existing.DeepClone() : new JsonObject();
         line["type"] = "command";
         line["command"] = Command(dir);
@@ -197,14 +211,15 @@ public sealed class StatusLineInstaller
     {
         var path = SettingsPath(dir);
         var chains = LoadChains();
-        var entry = chains.Obj(dir);
+        var key = ChainKey(chains, dir);
+        var entry = chains.Obj(key);
         if (Json.Load(path) is { } settings && IsOurs(settings.Obj("statusLine")))
         {
             if (entry?["original"] is JsonObject orig) settings["statusLine"] = orig.DeepClone();
             else settings.Remove("statusLine");
             Json.WriteAtomically(path, settings);
         }
-        chains.Remove(dir);
+        chains.Remove(key);
         SaveChains(chains);
     }
 }

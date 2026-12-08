@@ -98,9 +98,20 @@ public sealed record TokPulsePaths
     public string ClaudeGlobalState(string configDir) =>
         PathEq(configDir, DefaultClaudeConfigDir) ? Path.Combine(Home, ".claude.json") : Path.Combine(configDir, ".claude.json");
 
-    public static bool PathEq(string a, string b) =>
-        string.Equals(Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar),
-                      OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    // Git Bash passes forward slashes to the status line helper; detection uses native paths.
+    // Compare path identities, including old captures and opt-outs saved with the other spelling.
+    public static bool PathEq(string a, string b)
+    {
+        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b)) return false;
+        try
+        {
+            return string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)),
+                                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        }
+        catch (ArgumentException) { return false; }
+        catch (NotSupportedException) { return false; }
+        catch (PathTooLongException) { return false; }
+    }
 
     public void EnsureDirectories()
     {

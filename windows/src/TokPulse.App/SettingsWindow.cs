@@ -1,7 +1,6 @@
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using TokPulse.Core;
 
 namespace TokPulse.App;
@@ -9,17 +8,93 @@ namespace TokPulse.App;
 /// Minimal settings window (the only "real" window, opened on demand and destroyed on close).
 public sealed class SettingsWindow : Window
 {
+    private readonly StackPanel _content = new() { Spacing = 14, Padding = new Thickness(24) };
     private readonly StackPanel _statusLineRows = new() { Spacing = 8 };
     private readonly TextBlock _message = Ui.Text("", 11, wrap: true);
+    private bool _closed;
 
     public SettingsWindow()
     {
         Title = "TOKPULSE 设置";
-        SystemBackdrop = new MicaBackdrop();
+        // Attach the root before resizing. Build the form only once this window has
+        // its own live XamlRoot; the solid background also works without Mica.
+        var root = new Grid
+        {
+            Background = Ui.Brush(Ui.Dark ? Windows.UI.Color.FromArgb(255, 32, 32, 32) : Windows.UI.Color.FromArgb(255, 249, 249, 249)),
+        };
+        root.Children.Add(new ScrollViewer
+        {
+            Content = _content,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        });
+        _content.Children.Add(Ui.Text("正在加载设置…", 12, secondary: true));
+        Content = root;
+        root.Loaded += OnLoaded;
+        Closed += (_, _) => _closed = true;
         AppWindow.Resize(new Windows.Graphics.SizeInt32(560, 760));
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "TokPulse.ico"));
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        ((FrameworkElement)sender).Loaded -= OnLoaded;
+        LoadSettings();
+    }
+
+    private void LoadSettings()
+    {
+        if (_closed) return;
+        _content.Children.Clear();
+        _statusLineRows.Children.Clear();
+        _message.Text = "";
+        try
+        {
+            BuildSettings();
+            _content.UpdateLayout();
+            App.Current.Engine.ConfigDirs(dirs => App.Current.RunOnUI(() =>
+            {
+                if (_closed) return;
+                try { BuildStatusLineRows(dirs); }
+                catch (Exception error)
+                {
+                    RecordError(error);
+                    _statusLineRows.Children.Clear();
+                    _statusLineRows.Children.Add(Ui.Text("无法读取状态栏集成配置，请关闭设置后重试。", 11, wrap: true));
+                }
+            }));
+        }
+        catch (Exception error)
+        {
+            RecordError(error);
+            _content.Children.Clear();
+            _content.Children.Add(Section("设置暂时无法加载"));
+            _content.Children.Add(Ui.Text($"{error.GetType().Name}（0x{error.HResult:X8}）", 12, wrap: true));
+            _content.Children.Add(Ui.Text("错误详情已保存到数据目录的 settings-error.log。可以重试，或将日志用于排查。", 12, secondary: true, wrap: true));
+            var retry = new Button { Content = "重试" };
+            retry.Click += (_, _) => App.Current.RunOnUI(LoadSettings);
+            _content.Children.Add(retry);
+            var data = new Button { Content = "打开数据目录" };
+            data.Click += (_, _) => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(App.Current.Paths.AppData) { UseShellExecute = true });
+            _content.Children.Add(data);
+        }
+    }
+
+    private static void RecordError(Exception error)
+    {
+        try
+        {
+            File.WriteAllText(Path.Combine(App.Current.Paths.AppData, "settings-error.log"),
+                $"{DateTimeOffset.UtcNow:O}\nTOKPULSE {App.Current.Updates.InstalledVersion}\n{Environment.OSVersion}\n{error}");
+        }
+        catch { /* A diagnostic write must not prevent showing the recovery UI. */ }
+    }
+
+    private void BuildSettings()
+    {
         var s = App.Current.Settings;
-        var p = new StackPanel { Spacing = 14, Padding = new Thickness(24) };
+        var p = _content;
 
         p.Children.Add(Section("健康状态"));
         p.Children.Add(Toggle("使用最紧张的已知额度决定整体颜色", s.HealthUsesTightestWindow, v => s.HealthUsesTightestWindow = v));
@@ -47,6 +122,7 @@ public sealed class SettingsWindow : Window
 
         p.Children.Add(Section("Claude Code 状态栏集成"));
         p.Children.Add(_statusLineRows);
+        _statusLineRows.Children.Add(Ui.Text("正在读取集成状态…", 11, secondary: true));
         p.Children.Add(Ui.Text("默认开启：Claude Code 登录官方账号时，每次回复后状态栏都会推送 5 小时 / 每周额度和重置时间，TOKPULSE 只保存这几个字段。修改 settings.json 前会自动备份，原有状态栏命令会被完整保留并继续运行；关闭时原样恢复。", 11, secondary: true, wrap: true));
 
         p.Children.Add(Section("Codex"));
@@ -77,9 +153,6 @@ public sealed class SettingsWindow : Window
         row.Children.Add(open); row.Children.Add(quit);
         p.Children.Add(row);
         p.Children.Add(_message);
-
-        Content = new ScrollViewer { Content = p };
-        App.Current.Engine.ConfigDirs(dirs => App.Current.RunOnUI(() => BuildStatusLineRows(dirs)));
     }
 
     private static TextBlock Section(string t) { var x = Ui.Text(t, 14, FontWeights.SemiBold); x.Margin = new Thickness(0, 8, 0, 0); return x; }
@@ -109,7 +182,7 @@ public sealed class SettingsWindow : Window
         {
             var state = inst.GetState(dir);
             var error = engine.StatusLineError(dir);
-            var optedOut = (App.Current.Settings.StatusLineOptOut ?? new()).Contains(dir, StringComparer.OrdinalIgnoreCase);
+            var optedOut = (App.Current.Settings.StatusLineOptOut ?? new()).Any(d => TokPulsePaths.PathEq(d, dir));
             var g = new Grid();
             g.ColumnDefinitions.Add(new ColumnDefinition()); g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var info = new StackPanel();

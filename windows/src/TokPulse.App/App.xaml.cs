@@ -148,13 +148,18 @@ public partial class App : Application
 
     public void OpenSettings()
     {
-        _panel.HidePanel();
-        if (_settings is null)
+        // Let the panel's Click/native menu callback finish before dropping its visual tree
+        // and creating another WinUI window on the same dispatcher.
+        RunOnUI(() =>
         {
-            _settings = new SettingsWindow();
-            _settings.Closed += (_, _) => _settings = null;
-        }
-        _settings.Activate();
+            _panel.HidePanel();
+            if (_settings is null)
+            {
+                _settings = new SettingsWindow();
+                _settings.Closed += (_, _) => _settings = null;
+            }
+            _settings.Activate();
+        });
     }
 
     public void RunOnUI(Action a) => _ui.TryEnqueue(() => a());

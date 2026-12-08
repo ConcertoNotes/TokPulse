@@ -52,7 +52,7 @@
 | 套件 | 结果 |
 |---|---|
 | macOS `swift test`（TokPulseCoreTests，含预测 / 通知 / 时间范围） | 39 / 39 通过 |
-| Windows Core + 宠物渲染（xUnit，在 macOS 上用 .NET 8 运行） | 31 / 31 通过 |
+| Windows Core + 宠物渲染（xUnit，在 macOS 上用 .NET 8 运行，2026-12-08） | 45 / 45 通过 |
 
 ## 5. Windows（**未在 Windows 上实测**）
 
@@ -61,6 +61,13 @@
 - `TokPulse.Core`、`TokPulse.Cli`、`TokPulse.StatusLine`：在 macOS 上编译、测试并对真实数据运行（结果与 Swift 一致）。
 - `TokPulse.Win32`（PetWindow / 托盘 / 全屏检测）：`EnableWindowsTargeting` 交叉编译通过；`PetRenderer` 在 macOS 上单元测试并导出预览图。
 - `TokPulse.App`（WinUI 3）：全部 C# 代码针对 Windows App SDK 1.8.260921001 参考程序集编译通过（0 错误）。唯一未执行的是仅 Windows 可用的 `MakePri.exe` / XAML 编译器步骤。
+
+2026-12-08 设置窗口 / 状态栏修正验证：
+
+- 新增 8 个路径回归用例，覆盖状态栏捕获 → 认证 → 额度展示、不同配置目录隔离、关闭偏好的保留、原状态栏串联与恢复，以及无效路径。修正前的主分支运行这些用例时 6 个失败，修正后全部通过。
+- Windows 设置窗口改为先挂载根布局、再调整尺寸，并在 `Loaded` 后构建表单；从面板打开设置时延后到下一次 UI 调度。设置页使用实体背景，加载失败显示重试入口，并在 `%LOCALAPPDATA%\TOKPULSE\settings-error.log` 保存最近一次错误。
+- 上述设置窗口通过 C# 交叉编译，**尚未在 Windows 实机验证白屏消失**。需在 Windows 11 上验证首次打开、关闭后重新打开、滚动到状态栏开关，以及关闭集成后重启仍保持关闭。
+- 已发布的 `v0.1.2` 不包含主分支的默认开启逻辑。验证默认开启需要使用包含后续提交的新构建；已有 Claude Code 会话也需在配置生效后产生一次回复，才能提供额度数据。
 
 待在 Windows 上执行（`windows/scripts/build.ps1` 后运行 `windows/scripts/perf.ps1`，统计进程树 WorkingSet 与 Private Bytes）：
 

@@ -122,7 +122,7 @@ public static class ClaudeAuthResolver
         }
         var confidence = i.Cli is not null || s.Sources.Count > 0 ? AuthConfidence.Configured : AuthConfidence.Weak;
 
-        var live = i.Sessions.Where(x => x.ConfigDir == i.ConfigDir && i.Now - x.CapturedAt < ActiveSessionWindow).ToList();
+        var live = i.Sessions.Where(x => TokPulsePaths.PathEq(x.ConfigDir, i.ConfigDir) && i.Now - x.CapturedAt < ActiveSessionWindow).ToList();
         var observed = live.Select(x => x.ObservedMode).Where(x => x is not null).Select(x => x!.Value).ToList();
         var modes = observed.Select(x => x.Mode).ToHashSet();
         if (modes.Count > 0)
@@ -184,7 +184,8 @@ public sealed class ClaudeAuthCollector
         dirs.AddRange(shell.ConfigDirs);
         dirs.AddRange(sessions.Select(s => s.ConfigDir));
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        return dirs.Where(d => Directory.Exists(d) && seen.Add(Path.GetFullPath(d))).ToList();
+        return dirs.Where(Directory.Exists).Select(Path.GetFullPath).Select(Path.TrimEndingDirectorySeparator)
+                   .Where(seen.Add).ToList();
     }
 
     public ClaudeCliStatus? RunCli(string configDir)

@@ -263,7 +263,7 @@ public sealed class EngineWorker : IDisposable
     {
         if (HelperPath is null) return;
         var inst = new StatusLineInstaller(Paths, HelperPath);
-        var optOut = (Settings.StatusLineOptOut ?? new()).Where(d => !string.Equals(d, dir, StringComparison.OrdinalIgnoreCase)).ToList();
+        var optOut = (Settings.StatusLineOptOut ?? new()).Where(d => !TokPulsePaths.PathEq(d, dir)).ToList();
         if (enabled) inst.Install(dir);
         else { inst.Uninstall(dir); optOut.Add(dir); }
         Settings.StatusLineOptOut = optOut;
@@ -296,7 +296,7 @@ public sealed class EngineWorker : IDisposable
         foreach (var (r, dir) in _claude)
         {
             var res = r;
-            var observed = sessions.Where(s => s.ConfigDir == dir && now - s.CapturedAt < ClaudeAuthResolver.ActiveSessionWindow)
+            var observed = sessions.Where(s => TokPulsePaths.PathEq(s.ConfigDir, dir) && now - s.CapturedAt < ClaudeAuthResolver.ActiveSessionWindow)
                                    .Select(s => s.ObservedMode).Where(m => m is not null).Select(m => m!.Value.Mode).Distinct().ToList();
             if (observed.Count == 1 && res.State.Mode is AuthMode.Unknown or AuthMode.LoggedOut)
                 res = res with { State = res.State with { Mode = observed[0], Confidence = AuthConfidence.Observed } };

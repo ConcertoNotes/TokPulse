@@ -12,7 +12,7 @@ public static class QuotaAggregator
         {
             if (result.Identity is not { } identity) continue;   // API modes never carry quota
             var dir = result.State.ConfigDirectory ?? "";
-            var latest = captures.Where(c => c.ConfigDir == dir && c.Windows.Count > 0).OrderByDescending(c => c.CapturedAt).FirstOrDefault();
+            var latest = captures.Where(c => TokPulsePaths.PathEq(c.ConfigDir, dir) && c.Windows.Count > 0).OrderByDescending(c => c.CapturedAt).FirstOrDefault();
             var idx = accounts.FindIndex(a => a.Identity.ReliablyMatches(identity));
             if (idx >= 0)
             {
