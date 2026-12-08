@@ -1,0 +1,133 @@
+# Runs against the packaged application on an otherwise clean Windows CI desktop.
+param(
+  [Parameter(Mandatory = $true)][string]$AppPath,
+  [string]$OutputDirectory = "dist\settings-ui"
+)
+$ErrorActionPreference = "Stop"
+if ($env:GITHUB_ACTIONS -ne "true") { throw "Run this smoke test on an isolated GitHub Actions Windows runner." }
+$AppPath = (Resolve-Path $AppPath).Path
+$null = New-Item -ItemType Directory -Force $OutputDirectory
+$OutputDirectory = (Resolve-Path $OutputDirectory).Path
+Start-Transcript -Path (Join-Path $OutputDirectory "test.log") -Force
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, System.Drawing
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class SettingsUiNative {
+  public delegate bool EnumProc(IntPtr window, IntPtr parameter);
+  [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+  public class Info {
+    public long Handle; public string Title; public string ClassName; public bool Visible;
+    public int X, Y, Width, Height;
+  }
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr parameter);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumProc callback, IntPtr parameter);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder text, int size);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+  static Info Describe(IntPtr window) {
+    var title = new StringBuilder(512); var cls = new StringBuilder(256); Rect rect;
+    GetWindowText(window, title, title.Capacity); GetClassName(window, cls, cls.Capacity); GetWindowRect(window, out rect);
+    return new Info { Handle = window.ToInt64(), Title = title.ToString(), ClassName = cls.ToString(), Visible = IsWindowVisible(window),
+      X = rect.Left, Y = rect.Top, Width = rect.Right - rect.Left, Height = rect.Bottom - rect.Top };
+  }
+  public static Info[] Windows(int processId) {
+    var result = new List<Info>();
+    EnumWindows(delegate(IntPtr window, IntPtr parameter) {
+      uint owner; GetWindowThreadProcessId(window, out owner);
+      if (owner == processId) {
+        result.Add(Describe(window));
+        EnumChildWindows(window, delegate(IntPtr child, IntPtr unused) { result.Add(Describe(child)); return true; }, IntPtr.Zero);
+      }
+      return true;
+    }, IntPtr.Zero);
+    return result.ToArray();
+  }
+  public static int Capture(long handle, string path) {
+    Rect rect; GetWindowRect(new IntPtr(handle), out rect);
+    using (var bitmap = new Bitmap(rect.Right - rect.Left, rect.Bottom - rect.Top)) {
+      using (var graphics = Graphics.FromImage(bitmap)) {
+        graphics.CopyFromScreen(rect.Left, rect.Top, 0, 0, bitmap.Size);
+      }
+      bitmap.Save(path, ImageFormat.Png);
+      var colors = new HashSet<int>();
+      // Exclude window borders and title bar: a title alone must not pass the render check.
+      for (int y = 50; y < bitmap.Height - 15; y += 3)
+        for (int x = 15; x < bitmap.Width - 15; x += 3) colors.Add(bitmap.GetPixel(x, y).ToArgb());
+      return colors.Count;
+    }
+  }
+}
+'@
+$appProcess = $null
+function Wait-For([scriptblock]$Condition, [string]$Description) {
+  for ($i = 0; $i -lt 40; $i++) {
+    if ($appProcess.HasExited) { throw "TOKPULSE exited with code $($appProcess.ExitCode) while waiting for $Description" }
+    $result = & $Condition
+    if ($result) { return $result }
+    Start-Sleep -Milliseconds 500
+  }
+  throw "Timed out waiting for $Description"
+}
+function Get-Elements($Window) {
+  $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$Window.Handle)
+  return $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+}
+function Save-State([string]$Name, $Window) {
+  [SettingsUiNative]::Windows($appProcess.Id) | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 (Join-Path $OutputDirectory "$Name-windows.json")
+  if ($null -eq $Window) { return }
+  $tree = @(foreach ($element in (Get-Elements $Window)) {
+    try {
+      $c = $element.Current
+      [PSCustomObject]@{ Name = $c.Name; AutomationId = $c.AutomationId; Type = $c.ControlType.ProgrammaticName;
+        HelpText = $c.HelpText; Offscreen = $c.IsOffscreen; Bounds = $c.BoundingRectangle.ToString() }
+    } catch { }
+  })
+  $tree | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 (Join-Path $OutputDirectory "$Name-tree.json")
+  $colorCount = [SettingsUiNative]::Capture($Window.Handle, (Join-Path $OutputDirectory "$Name.png"))
+  Write-Host "$Name : $($tree.Count) UI Automation elements, $colorCount client-area colors"
+  return $colorCount
+}
+function Get-Gear($Window) {
+  foreach ($element in (Get-Elements $Window)) {
+    $c = $element.Current
+    if ($c.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
+        ($c.Name -eq "设置" -or $c.Name -eq [string][char]0xE713 -or $c.HelpText -eq "设置")) { return $element }
+  }
+  return $null
+}
+try {
+  if (Get-Process TokPulse -ErrorAction SilentlyContinue) { throw "Another TOKPULSE instance is already running." }
+  $assembly = [Reflection.AssemblyName]::GetAssemblyName((Join-Path (Split-Path $AppPath) "TokPulse.dll"))
+  Write-Host "Testing $AppPath version $($assembly.Version)"
+  $appProcess = Start-Process -FilePath $AppPath -PassThru
+  $pet = Wait-For { [SettingsUiNative]::Windows($appProcess.Id) | Where-Object { $_.ClassName -eq "TokPulse.PetWindow" -and $_.Visible } | Select-Object -First 1 } "pet window"
+  $null = [SettingsUiNative]::PostMessage([IntPtr]$pet.Handle, 0x0201, [IntPtr]1, [IntPtr]0)
+  $null = [SettingsUiNative]::PostMessage([IntPtr]$pet.Handle, 0x0202, [IntPtr]0, [IntPtr]0)
+  $panel = Wait-For { [SettingsUiNative]::Windows($appProcess.Id) | Where-Object { $_.ClassName -eq "WinUIDesktopWin32WindowClass" -and $_.Visible -and $_.Title -eq "TOKPULSE" } | Select-Object -First 1 } "health panel"
+  $gear = Wait-For { Get-Gear $panel } "settings button"
+  $null = Save-State "panel" $panel
+  $invoke = $gear.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+  $invoke.Invoke()
+  $settings = Wait-For { [SettingsUiNative]::Windows($appProcess.Id) | Where-Object { $_.Visible -and $_.Title -eq "TOKPULSE 设置" } | Select-Object -First 1 } "settings window"
+  Start-Sleep -Seconds 3
+  $colors = Save-State "settings" $settings
+  $heading = @(Get-Elements $settings | Where-Object { $_.Current.Name -eq "健康状态" -and -not $_.Current.IsOffscreen })
+  if ($heading.Count -eq 0 -or $colors -lt 16) { throw "Settings window did not render its form (heading count $($heading.Count), client colors $colors)." }
+  Write-Host "PASS: packaged TOKPULSE rendered its settings after opening from the panel."
+} finally {
+  if ($null -ne $appProcess) {
+    [SettingsUiNative]::Windows($appProcess.Id) | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 (Join-Path $OutputDirectory "final-windows.json")
+    if (-not $appProcess.HasExited) { Stop-Process -Id $appProcess.Id -Force }
+  }
+  $errorLog = Join-Path $env:LOCALAPPDATA "TOKPULSE\settings-error.log"
+  if (Test-Path $errorLog) { Copy-Item $errorLog $OutputDirectory }
+  Stop-Transcript
+}
