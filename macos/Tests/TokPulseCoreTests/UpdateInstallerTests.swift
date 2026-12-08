@@ -76,6 +76,30 @@ final class UpdateInstallerTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(start), 3)
     }
 
+    func testBundleValidationRejectsWrongVersionIdentityAndDamagedSignature() async throws {
+        let bundle = root.appendingPathComponent("fixture.app")
+        let binary = bundle.appendingPathComponent("Contents/MacOS/TokPulse")
+        try FileManager.default.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: binary)
+        var info = ["CFBundleIdentifier": "app.tokpulse.monitor", "CFBundleShortVersionString": "0.1.6",
+                    "CFBundleExecutable": "TokPulse", "CFBundlePackageType": "APPL"]
+        let plist = bundle.appendingPathComponent("Contents/Info.plist")
+        func saveInfo() throws { try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: plist) }
+        try saveInfo()
+        let signed = try await UpdateProcess.run("/usr/bin/codesign", ["--force", "--sign", "-", bundle.path])
+        XCTAssertEqual(signed, 0)
+        try await MacUpdateInstaller.validateBundle(bundle, version: "0.1.6")
+        do { try await MacUpdateInstaller.validateBundle(bundle, version: "0.1.7"); XCTFail("Wrong version accepted") } catch { }
+        info["CFBundleIdentifier"] = "some.other.app"
+        try saveInfo()
+        do { try await MacUpdateInstaller.validateBundle(bundle, version: "0.1.6"); XCTFail("Wrong identity accepted") } catch { }
+        info["CFBundleIdentifier"] = "app.tokpulse.monitor"
+        try saveInfo()
+        let handle = try FileHandle(forWritingTo: binary)
+        try handle.seekToEnd(); try handle.write(contentsOf: Data(repeating: 0, count: 512)); try handle.close()
+        do { try await MacUpdateInstaller.validateBundle(bundle, version: "0.1.6"); XCTFail("Damaged signature accepted") } catch { }
+    }
+
     func testRealGitHubDownloadAndDMGValidation() async throws {
         guard ProcessInfo.processInfo.environment["TOKPULSE_TEST_UPDATE_DOWNLOAD"] == "1" else {
             throw XCTSkip("Opt-in live download and DMG validation")

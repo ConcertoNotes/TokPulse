@@ -24,4 +24,10 @@ final class GitHubUpdateTests: XCTestCase {
         XCTAssertNil(try GitHubUpdate.update(in: release(prerelease: true), after: "0.9.9"))
         XCTAssertThrowsError(try GitHubUpdate.update(in: release(state: "new"), after: "0.9.9"))
     }
+
+    func testRequiresChecksumAssetBeforeOfferingAutomaticInstall() throws {
+        let noManifest = Data(#"{"tag_name":"v0.10.0","draft":false,"prerelease":false,"assets":[{"id":1,"size":500,"name":"TOKPULSE-0.10.0-macOS-universal.dmg","state":"uploaded"}]}"#.utf8)
+        XCTAssertThrowsError(try GitHubUpdate.update(in: noManifest, after: "0.9.9"))
+        XCTAssertTrue(try XCTUnwrap(GitHubUpdate.update(in: release(), after: "0.9.9", requiresAuthentication: true)).requiresAuthentication)
+    }
 }
