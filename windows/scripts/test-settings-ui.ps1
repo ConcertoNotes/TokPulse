@@ -32,6 +32,8 @@ public static class SettingsUiNative {
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool PostMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
   static Info Describe(IntPtr window) {
     var title = new StringBuilder(512); var cls = new StringBuilder(256); Rect rect;
     GetWindowText(window, title, title.Capacity); GetClassName(window, cls, cls.Capacity); GetWindowRect(window, out rect);
@@ -70,7 +72,7 @@ $appProcess = $null
 function Wait-For([scriptblock]$Condition, [string]$Description) {
   for ($i = 0; $i -lt 40; $i++) {
     if ($appProcess.HasExited) { throw "TOKPULSE exited with code $($appProcess.ExitCode) while waiting for $Description" }
-    $result = & $Condition
+    try { $result = & $Condition } catch { $result = $null; Write-Host "Waiting for $Description : $_" }
     if ($result) { return $result }
     Start-Sleep -Milliseconds 500
   }
@@ -83,7 +85,9 @@ function Get-Elements($Window) {
 function Save-State([string]$Name, $Window) {
   [SettingsUiNative]::Windows($appProcess.Id) | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 (Join-Path $OutputDirectory "$Name-windows.json")
   if ($null -eq $Window) { return }
-  $tree = @(foreach ($element in (Get-Elements $Window)) {
+  $colorCount = [SettingsUiNative]::Capture($Window.Handle, (Join-Path $OutputDirectory "$Name.png"))
+  try { $elements = Get-Elements $Window } catch { $elements = @(); Write-Host "Cannot inspect $Name accessibility tree: $_" }
+  $tree = @(foreach ($element in $elements) {
     try {
       $c = $element.Current
       [PSCustomObject]@{ Name = $c.Name; AutomationId = $c.AutomationId; Type = $c.ControlType.ProgrammaticName;
@@ -91,7 +95,6 @@ function Save-State([string]$Name, $Window) {
     } catch { }
   })
   $tree | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 (Join-Path $OutputDirectory "$Name-tree.json")
-  $colorCount = [SettingsUiNative]::Capture($Window.Handle, (Join-Path $OutputDirectory "$Name.png"))
   Write-Host "$Name : $($tree.Count) UI Automation elements, $colorCount client-area colors"
   return $colorCount
 }
@@ -122,9 +125,13 @@ try {
   Start-Sleep -Seconds 2
   $null = Save-State "panel" $panel
   $gear = Wait-For { Get-Gear $panel } "settings button"
-  $invoke = $gear.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-  $invoke.Invoke()
+  $bounds = $gear.Current.BoundingRectangle
+  Write-Host "Clicking settings button at $bounds"
+  $null = [SettingsUiNative]::SetCursorPos([int]($bounds.X + $bounds.Width / 2), [int]($bounds.Y + $bounds.Height / 2))
+  [SettingsUiNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+  [SettingsUiNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
   $settings = Wait-For { [SettingsUiNative]::Windows($appProcess.Id) | Where-Object { $_.Visible -and $_.Title -eq "TOKPULSE 设置" } | Select-Object -First 1 } "settings window"
+  Write-Host "Settings window found: $($settings.Handle)"
   Start-Sleep -Seconds 3
   $colors = Save-State "settings" $settings
   $heading = @(Get-Elements $settings | Where-Object { $_.Current.Name -eq "健康状态" -and -not $_.Current.IsOffscreen })
@@ -132,10 +139,14 @@ try {
   Write-Host "PASS: packaged TOKPULSE rendered its settings after opening from the panel."
 } finally {
   if ($null -ne $appProcess) {
+    Write-Host "App exited: $($appProcess.HasExited); exit code: $($appProcess.ExitCode)"
     [SettingsUiNative]::Windows($appProcess.Id) | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 (Join-Path $OutputDirectory "final-windows.json")
     if (-not $appProcess.HasExited) { Stop-Process -Id $appProcess.Id -Force }
   }
   $errorLog = Join-Path $env:LOCALAPPDATA "TOKPULSE\settings-error.log"
   if (Test-Path $errorLog) { Copy-Item $errorLog $OutputDirectory }
+  Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-4) } -ErrorAction SilentlyContinue |
+    Where-Object { $_.ProviderName -in '.NET Runtime', 'Application Error', 'Windows Error Reporting' } |
+    Format-List TimeCreated, ProviderName, Message | Out-File (Join-Path $OutputDirectory 'events.txt') -Encoding UTF8
   Stop-Transcript
 }
