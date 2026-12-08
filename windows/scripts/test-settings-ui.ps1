@@ -96,10 +96,17 @@ function Save-State([string]$Name, $Window) {
   return $colorCount
 }
 function Get-Gear($Window) {
+  $buttons = @()
   foreach ($element in (Get-Elements $Window)) {
     $c = $element.Current
     if ($c.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
         ($c.Name -eq "设置" -or $c.Name -eq [string][char]0xE713 -or $c.HelpText -eq "设置")) { return $element }
+    if ($c.ControlType -eq [System.Windows.Automation.ControlType]::Button -and -not $c.IsOffscreen) { $buttons += $element }
+  }
+  # Older releases did not give FontIcon buttons an automation name. The settings
+  # button is the last button at the bottom right of the fixed panel footer.
+  if ($buttons.Count -gt 0) {
+    return $buttons | Sort-Object @{ Expression = { $_.Current.BoundingRectangle.Bottom }; Descending = $true }, @{ Expression = { $_.Current.BoundingRectangle.Right }; Descending = $true } | Select-Object -First 1
   }
   return $null
 }
@@ -112,8 +119,9 @@ try {
   $null = [SettingsUiNative]::PostMessage([IntPtr]$pet.Handle, 0x0201, [IntPtr]1, [IntPtr]0)
   $null = [SettingsUiNative]::PostMessage([IntPtr]$pet.Handle, 0x0202, [IntPtr]0, [IntPtr]0)
   $panel = Wait-For { [SettingsUiNative]::Windows($appProcess.Id) | Where-Object { $_.ClassName -eq "WinUIDesktopWin32WindowClass" -and $_.Visible -and $_.Title -eq "TOKPULSE" } | Select-Object -First 1 } "health panel"
-  $gear = Wait-For { Get-Gear $panel } "settings button"
+  Start-Sleep -Seconds 2
   $null = Save-State "panel" $panel
+  $gear = Wait-For { Get-Gear $panel } "settings button"
   $invoke = $gear.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
   $invoke.Invoke()
   $settings = Wait-For { [SettingsUiNative]::Windows($appProcess.Id) | Where-Object { $_.Visible -and $_.Title -eq "TOKPULSE 设置" } | Select-Object -First 1 } "settings window"
