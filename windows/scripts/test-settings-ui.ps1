@@ -83,6 +83,7 @@ function Get-Elements($Window) {
   return $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
 }
 function Save-State([string]$Name, $Window) {
+  if ($appProcess.HasExited) { throw "TOKPULSE exited with code $($appProcess.ExitCode) before capturing $Name" }
   [SettingsUiNative]::Windows($appProcess.Id) | ConvertTo-Json -Depth 5 | Set-Content -Encoding UTF8 (Join-Path $OutputDirectory "$Name-windows.json")
   if ($null -eq $Window) { return }
   $colorCount = [SettingsUiNative]::Capture($Window.Handle, (Join-Path $OutputDirectory "$Name.png"))
@@ -113,11 +114,7 @@ function Get-Gear($Window) {
   }
   return $null
 }
-try {
-  if (Get-Process TokPulse -ErrorAction SilentlyContinue) { throw "Another TOKPULSE instance is already running." }
-  $assembly = [Reflection.AssemblyName]::GetAssemblyName((Join-Path (Split-Path $AppPath) "TokPulse.dll"))
-  Write-Host "Testing $AppPath version $($assembly.Version)"
-  $appProcess = Start-Process -FilePath $AppPath -PassThru
+function Open-Settings {
   $pet = Wait-For { [SettingsUiNative]::Windows($appProcess.Id) | Where-Object { $_.ClassName -eq "TokPulse.PetWindow" -and $_.Visible } | Select-Object -First 1 } "pet window"
   $null = [SettingsUiNative]::PostMessage([IntPtr]$pet.Handle, 0x0201, [IntPtr]1, [IntPtr]0)
   $null = [SettingsUiNative]::PostMessage([IntPtr]$pet.Handle, 0x0202, [IntPtr]0, [IntPtr]0)
@@ -130,13 +127,26 @@ try {
   $null = [SettingsUiNative]::SetCursorPos([int]($bounds.X + $bounds.Width / 2), [int]($bounds.Y + $bounds.Height / 2))
   [SettingsUiNative]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
   [SettingsUiNative]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
-  $settings = Wait-For { [SettingsUiNative]::Windows($appProcess.Id) | Where-Object { $_.Visible -and $_.Title -eq "TOKPULSE 设置" } | Select-Object -First 1 } "settings window"
-  Write-Host "Settings window found: $($settings.Handle)"
-  Start-Sleep -Seconds 3
-  $colors = Save-State "settings" $settings
-  $heading = @(Get-Elements $settings | Where-Object { $_.Current.Name -eq "健康状态" -and -not $_.Current.IsOffscreen })
-  if ($heading.Count -eq 0 -or $colors -lt 16) { throw "Settings window did not render its form (heading count $($heading.Count), client colors $colors)." }
-  Write-Host "PASS: packaged TOKPULSE rendered its settings after opening from the panel."
+  return Wait-For { [SettingsUiNative]::Windows($appProcess.Id) | Where-Object { $_.Visible -and $_.Title -eq "TOKPULSE 设置" } | Select-Object -First 1 } "settings window"
+}
+try {
+  if (Get-Process TokPulse -ErrorAction SilentlyContinue) { throw "Another TOKPULSE instance is already running." }
+  $assembly = [Reflection.AssemblyName]::GetAssemblyName((Join-Path (Split-Path $AppPath) "TokPulse.dll"))
+  Write-Host "Testing $AppPath version $($assembly.Version)"
+  $appProcess = Start-Process -FilePath $AppPath -PassThru
+  foreach ($attempt in 1..2) {
+    $settings = Open-Settings
+    Write-Host "Settings window found: $($settings.Handle), attempt $attempt"
+    Start-Sleep -Seconds 3
+    $colors = Save-State "settings-$attempt" $settings
+    $heading = @(Get-Elements $settings | Where-Object { $_.Current.Name -eq "健康状态" -and -not $_.Current.IsOffscreen })
+    if ($heading.Count -eq 0 -or $colors -lt 16) { throw "Settings window did not render its form (heading count $($heading.Count), client colors $colors)." }
+    $null = [SettingsUiNative]::PostMessage([IntPtr]$settings.Handle, 0x0010, [IntPtr]0, [IntPtr]0)
+    $null = Wait-For { -not ([SettingsUiNative]::Windows($appProcess.Id) | Where-Object { $_.Visible -and $_.Title -eq "TOKPULSE 设置" }) } "settings window to close"
+    Start-Sleep -Milliseconds 500
+  }
+  if ($appProcess.HasExited) { throw "TOKPULSE exited after closing settings" }
+  Write-Host "PASS: packaged TOKPULSE rendered its settings on both initial open and reopen."
 } finally {
   if ($null -ne $appProcess) {
     if ($appProcess.HasExited) { Write-Host "App exited with code $($appProcess.ExitCode)" }
