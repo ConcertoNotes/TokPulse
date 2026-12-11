@@ -31,6 +31,9 @@
   <ItemGroup>
     <Content Include="Assets\logo-mark.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\TokPulse.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\..\macos\Sources\TokPulse\Resources\ProviderIcons\*.png"
+             Link="Assets\ProviderIcons\%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\TokPulse.Core\TokPulse.Core.csproj" />

@@ -1,9 +1,22 @@
 # 序脉 TOKPULSE
 
-极致轻量、常驻后台的 AI 健康监控组件。它监控 **Claude Code / Claude Desktop / OpenAI Codex CLI / Codex Desktop** 的官方订阅额度和本机 Token 用量。
+极致轻量、常驻后台的 AI 健康监控组件。它查看 **Claude Code / Desktop、Codex CLI / Desktop、Kimi Code、Gemini CLI、GitHub Copilot CLI、Antigravity CLI** 的账号额度，并汇总多个编程助手的 Token 用量。
 
 - **macOS**：菜单栏是小鸟 logo + 简短今日 Token。鼠标悬停约 180 ms 展开紧凑的 Liquid Glass 面板（320 pt），移进面板操作不会消失，鼠标离开即关闭。
 - **Windows**：48 DIP 桌面宠物（白色圆角底座上的小鸟 + 健康状态点），点击展开 Acrylic 玻璃面板，不占任务栏，不抢焦点。
+- **额度**：默认每 5 分钟后台同步 Codex、Kimi、Gemini、Copilot 和 Antigravity，额度重置或网络恢复后补查。Claude Code 在客户端回复后推送更新，Claude Desktop 使用其本地记录。Kimi、Gemini、Copilot 和 Antigravity 使用已登录的命令行客户端和本机 Node.js。其余来源在面板内提供账户用量入口或查看说明。
+- **用量**：选择单一来源或全部合计，查看分项 Token、API 等值费用和模型排行。近 13 周的活动热图可点选日期查看每小时用量。
+
+| 用量来源 | 数据入口 |
+|---|---|
+| Claude Code、Codex CLI / Desktop | 本地会话日志 |
+| Gemini CLI、Kimi Code、GitHub Copilot CLI、Antigravity | 本地会话中持久化的 Token 记录 |
+| OpenCode | 本地会话数据库或旧版消息文件 |
+| DeepSeek Harness（DSH） | 本地会话归档。压缩归档使用 DSH 随附的 Node.js 或本机 Node.js 22.15+ 解读 |
+| Devin CLI / Desktop | Devin Local 与 CLI 共用的本地会话数据，有时间戳的用量记录会进入趋势 |
+| Cursor | 在「用量 → Cursor → 导入 CSV」选取 Cursor 用量页导出的含 Token 明细的文件 |
+
+首次扫描新增来源的历史在后台进行。费用按 TOKPULSE 价格表估算，缺少标价的模型仍计入 Token。
 
 产品 logo 源文件为 `public/logo.png`，修改后运行 `swift scripts/make-brand-assets.swift` 重新生成全部图标。
 
@@ -13,7 +26,7 @@
 
 应用启动后会自动检查更新。也可以在「设置 → 通用」或右键菜单选择「检查更新」。从 **0.1.6** 起，确认“更新并重启”后会在应用内下载、校验 SHA-256、自动退出、替换原安装位置并重新启动，无需浏览器或手动覆盖。下载和准备期间可取消，设置与用量记录保留；新版未能启动时回退原版本。macOS 还会检查应用标识、版本与代码签名；Windows 安装版和便携版都使用 ZIP 更新，保留卸载程序及原有文件。
 
-仓库为私有仓库，请先安装 GitHub CLI 并运行 `gh auth login`，使用有权访问该仓库的账号；检查与下载复用 GitHub CLI 的登录，TOKPULSE 不读取或保存凭据。应用所在目录需要当前用户有写入权限；从 DMG 直接运行的 Mac 副本需要先移到应用程序文件夹。0.1.5 及更早版本需要先安装一次新版，之后即可应用内更新。更新失败日志保存在数据目录的 `updates/` 中。
+应用可直接从公开的 GitHub Releases 检查和下载更新。若访问受限，可使用已登录的 GitHub CLI。应用所在目录需要当前用户有写入权限。从 DMG 直接运行的 Mac 副本需要先移到应用程序文件夹。0.1.5 及更早版本需要先安装一次新版，之后即可应用内更新。更新失败日志保存在数据目录的 `updates/` 中。
 
 | 文档 | 内容 |
 |---|---|
@@ -35,7 +48,7 @@ swift test
 ./scripts/package-dmg.sh         # → 通用 DMG
 open dist/TokPulse.app
 ./scripts/perf.sh                # 内存 / CPU / 展开耗时实测
-dist/TokPulse.app/Contents/MacOS/tokpulse-cli snapshot   # 打印面板所用的完整快照 JSON
+dist/TokPulse.app/Contents/MacOS/tokpulse-cli snapshot   # 打印 Claude/Codex 和历史索引的快照 JSON
 ```
 
 ### Windows 10 1809+ / 11（.NET 8 SDK）
@@ -56,8 +69,8 @@ WinUI 应用即使使用独立安装程序，也需要保留 `EnableMsixTooling=
 
 ## 隐私
 
-- 不登录、不导入账号，不读取、不上传、不持久化任何 token、Cookie、API Key、Refresh Token。
-- 不解密客户端凭据，不修改官方客户端的登录状态。
+- 额度查询复用官方客户端的登录。账号 Token、Cookie 和 API Key 由各客户端管理。
+- Kimi Code 为单次额度查询签发本机连接授权。该授权只保留在临时查询进程的内存中，连接目标固定为本机回环地址。
 - 本地数据库只保存小时级 Token 聚合、模型名、文件读取偏移、去重哈希，邮箱一律脱敏。
 - 状态栏集成默认开启（Claude Code 官方账号的实时额度来源），可在设置里逐目录关闭。修改前自动备份配置，原有状态栏命令会串联保留、照常运行；关闭时原样恢复。之后若其他程序换掉了 TOKPULSE 的状态栏命令，TOKPULSE 不会再抢回来。
 

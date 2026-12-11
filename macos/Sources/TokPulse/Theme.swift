@@ -50,9 +50,9 @@ struct CardBackground: ViewModifier {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: Theme.cardCorner, style: .continuous)
-                    .strokeBorder(Color.white.opacity(scheme == .dark ? 0.18 : 0.92), lineWidth: 1)
+                    .strokeBorder(Color.primary.opacity(scheme == .dark ? 0.18 : 0.13), lineWidth: 1)
             )
-            .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.04), radius: 6, y: 2)
+            .shadow(color: .black.opacity(scheme == .dark ? 0.13 : 0.07), radius: 4, y: 2)
     }
 }
 
@@ -85,7 +85,7 @@ struct StatTile: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 8).padding(.vertical, 6)
         .background(shape.fill(Color.white.opacity(scheme == .dark ? 0.08 : 0.78)))
-        .overlay(shape.strokeBorder(Color.primary.opacity(0.07), lineWidth: 1))
+        .overlay(shape.strokeBorder(Color.primary.opacity(0.14), lineWidth: 1))
     }
 }
 
@@ -104,6 +104,12 @@ enum Fmt {
         return "\(v)"
     }
     static func usd(_ v: Double) -> String { String(format: "$%.2f", v) }
+    static func quotaPercent(_ value: Double) -> String {
+        if value > 0 && value < 0.1 { return "<0.1%" }
+        if value > 99.9 && value < 100 { return ">99.9%" }
+        let rounded = (value * 10).rounded() / 10
+        return rounded == rounded.rounded() ? String(format: "%.0f%%", rounded) : String(format: "%.1f%%", rounded)
+    }
     static func percent(_ v: Double?) -> String {
         guard let v else { return "—" }
         return String(format: "%.1f%%", v * 100)

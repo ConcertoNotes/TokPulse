@@ -23,6 +23,7 @@ public sealed class HealthPanelWindow : Window
     private uint _dpi = 96;
 
     public bool IsOpen { get; private set; }
+    private bool _filePickerOpen;
     public bool ClosedRecently => (DateTime.UtcNow - _closedAt).TotalMilliseconds < 350;
 
     public HealthPanelWindow()
@@ -47,10 +48,22 @@ public sealed class HealthPanelWindow : Window
 
         Activated += (_, e) =>
         {
-            if (e.WindowActivationState == WindowActivationState.Deactivated && IsOpen) HidePanel();   // outside click
+            if (e.WindowActivationState == WindowActivationState.Deactivated && IsOpen && !_filePickerOpen) HidePanel();
         };
         _host.KeyDown += (_, e) => { if (e.Key == VirtualKey.Escape) { HidePanel(); e.Handled = true; } };
         AppWindow.Closing += (_, e) => { e.Cancel = true; HidePanel(); };   // Alt+F4 hides instead of exiting
+    }
+
+    internal async Task<string?> PickCursorCsv()
+    {
+        _filePickerOpen = true;
+        try
+        {
+            var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(AppWindow.Id);
+            picker.FileTypeFilter.Add(".csv");
+            return (await picker.PickSingleFileAsync())?.Path;
+        }
+        finally { _filePickerOpen = false; }
     }
 
     public void ShowNear((int X, int Y, int Width, int Height) pet, uint dpi)

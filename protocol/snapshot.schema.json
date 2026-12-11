@@ -20,6 +20,18 @@
       "type": "string",
       "format": "date-time"
     },
+    "todayTokens": {
+      "description": "Total observed Token usage across local clients and imports for the current local day.",
+      "type": ["integer", "null"]
+    },
+    "indexingUsageSources": {
+      "description": "The initial scan of additional local client histories is still running.",
+      "type": ["boolean", "null"]
+    },
+    "codexQuotaStatus": {
+      "description": "Outcome of the most recent app-server quota read, independent of local log observations.",
+      "enum": [null, "available", "signInRequired", "apiMode", "clientMissing", "noQuota", "unavailable", "disabled"]
+    },
     "health": {
       "enum": [
         "unknown",
@@ -192,7 +204,11 @@
             "claudeStatusLine",
             "claudeDesktopLocalHistory",
             "codexAppServer",
-            "codexSessionLog"
+            "codexSessionLog",
+            "kimiClient",
+            "geminiClient",
+            "copilotClient",
+            "antigravityClient"
           ]
         },
         "history": {

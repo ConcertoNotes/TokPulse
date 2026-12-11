@@ -131,7 +131,7 @@ final class StatusItemController: NSObject {
         guard let button = statusItem.button else { return }
         var title = ""
         if engine.settings.menuBarShowsTokens, let s = engine.snapshot {
-            let total = s.claude.usage.today.total + s.codex.usage.today.total
+            let total = s.todayTokens ?? (s.claude.usage.today.total + s.codex.usage.today.total)
             title = " " + Fmt.tokens(total)
         }
         if button.title != title { button.title = title }

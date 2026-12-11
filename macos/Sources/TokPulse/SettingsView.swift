@@ -51,7 +51,7 @@ struct SettingsView: View {
                 }
                 Toggle("额度变为琥珀色 / 红色时发送系统通知", isOn: $engine.settings.lowQuotaNotifications)
                     .onChange(of: engine.settings.lowQuotaNotifications) { _, on in if on { Notifier.requestAuthorization() } }
-                Text("Claude Code 额度由状态栏实时推送，不需要轮询；后台刷新只影响 Codex 官方接口查询和本地文件检查。每个额度窗口每个周期最多提醒两次（琥珀、红色各一次）。")
+                Text("Codex、Kimi、Gemini、Copilot 和 Antigravity 按此频率在后台同步。Claude Code 在收到回复后通过状态栏更新。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("菜单栏") {

@@ -133,7 +133,14 @@ public sealed record CodexConfig(string? ModelProvider = null, string? ProviderB
     }
 }
 
-public sealed record CodexAccount(string? Type, string? MaskedEmail, string? PlanType);
+public sealed record CodexAccount(string? Type, string? MaskedEmail, string? PlanType)
+{
+    internal string? UserKey { get; init; }
+    internal string? AccountKey { get; init; }
+    internal bool Matches(CodexAccount other) => Type == other.Type &&
+        (UserKey is null || other.UserKey is null || UserKey == other.UserKey) &&
+        (AccountKey is null || other.AccountKey is null || AccountKey == other.AccountKey);
+}
 
 public sealed record CodexAuthInputs
 {
@@ -184,7 +191,13 @@ public static class CodexAuthResolver
         else if (i.AppServer?.Type is { } t)
         {
             ev.Add(new("codex app-server", $"account.type={t}"));
-            mode = t == "chatgpt" ? AuthMode.OfficialSubscription : t == "apiKey" ? AuthMode.OfficialApiKey : AuthMode.Unknown;
+            mode = t switch
+            {
+                "chatgpt" => AuthMode.OfficialSubscription,
+                "apiKey" => AuthMode.OfficialApiKey,
+                "signedOut" => AuthMode.LoggedOut,
+                _ => AuthMode.Unknown,
+            };
         }
         else if (i.AuthMode == "chatgpt" || (i.HasChatGPTTokens && !i.HasStoredApiKey)) mode = AuthMode.OfficialSubscription;
         else if (i.HasStoredApiKey || i.AuthMode == "apikey" || i.EnvApiKey) mode = AuthMode.OfficialApiKey;

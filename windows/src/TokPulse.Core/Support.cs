@@ -184,8 +184,12 @@ public static class DateParse
     public static DateTimeOffset? Iso(string? s) =>
         s is not null && DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var d) ? d : null;
 
-    public static DateTimeOffset? Epoch(double d) =>
-        d <= 0 ? null : DateTimeOffset.FromUnixTimeMilliseconds((long)(d > 1e11 ? d : d * 1000));
+    public static DateTimeOffset? Epoch(double d)
+    {
+        var millis = d > 1e11 ? d : d * 1000;
+        return double.IsFinite(millis) && millis > 0 && millis < 253_402_300_800_000
+            ? DateTimeOffset.FromUnixTimeMilliseconds((long)millis) : null;
+    }
 
     public static DateTimeOffset? Flexible(JsonNode? n)
     {

@@ -18,10 +18,36 @@ public enum ClientKind: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// The two product families shown in the capsule switcher.
+/// The tool that wrote the usage record, independent of the model it used.
 public enum ProviderFamily: String, Codable, CaseIterable, Sendable {
     case claude
     case codex
+    case antigravity
+    case cursor
+    case dsh
+    case gemini = "gemini-cli"
+    case kimi = "kimi-code"
+    case openCode = "opencode"
+    case copilot = "copilot-cli"
+    case devin
+
+    public static let quotaFamilies: [Self] = [.claude, .codex, .kimi, .gemini, .copilot, .antigravity]
+    public static let panelSources = quotaFamilies + allCases.filter { !quotaFamilies.contains($0) }
+
+    public var usageName: String {
+        switch self {
+        case .claude: return "Claude Code"
+        case .codex: return "Codex"
+        case .antigravity: return "Antigravity"
+        case .cursor: return "Cursor"
+        case .dsh: return "DeepSeek Harness"
+        case .gemini: return "Gemini CLI"
+        case .kimi: return "Kimi Code"
+        case .openCode: return "OpenCode"
+        case .copilot: return "GitHub Copilot CLI"
+        case .devin: return "Devin Local / CLI"
+        }
+    }
 }
 
 // MARK: - Authentication
@@ -154,6 +180,10 @@ public enum QuotaDataSource: String, Codable, Sendable {
     case codexAppServer
     /// `rate_limits` attached to `token_count` events in Codex session logs.
     case codexSessionLog
+    case kimiClient
+    case geminiClient
+    case copilotClient
+    case antigravityClient
 
     public var label: String {
         switch self {
@@ -161,6 +191,10 @@ public enum QuotaDataSource: String, Codable, Sendable {
         case .claudeDesktopLocalHistory: return "Claude Desktop 本地记录"
         case .codexAppServer: return "Codex 官方接口"
         case .codexSessionLog: return "Codex 会话日志"
+        case .kimiClient: return "Kimi Code"
+        case .geminiClient: return "Gemini CLI"
+        case .copilotClient: return "Copilot CLI"
+        case .antigravityClient: return "Antigravity CLI"
         }
     }
 }
@@ -193,7 +227,7 @@ public struct QuotaWindow: Codable, Hashable, Sendable, Identifiable {
     /// After the reset time passes, the observed value is no longer valid; we do not
     /// assume the window went back to 100% until a new observation arrives.
     public func isAwaitingUpdate(now: Date = Date()) -> Bool {
-        if let r = resetsAt { return r <= now && observedAt < r }
+        if let r = resetsAt { return r <= now }
         return false
     }
 
@@ -271,6 +305,7 @@ public struct AccountQuota: Codable, Equatable, Sendable, Identifiable {
         if let e = identity.maskedEmail { return e }
         if let s = identity.shortId { return "账号 …\(s)" }
         if clients == [.claudeCode] { return "Claude Code" }
+        if clients.isEmpty { return family.usageName }
         return "官方账号"
     }
 }
@@ -376,7 +411,7 @@ public struct MonthSummary: Codable, Equatable, Sendable, Identifiable {
 public enum UsageGranularity: String, Codable, Sendable { case hour, day }
 
 public struct UsageBucket: Codable, Equatable, Sendable, Identifiable {
-    public var id: String { key }
+    public var id: Date { start }
     /// "2026-12-06T14" (hour) or "2026-12-06" (day), local time.
     public var key: String
     public var start: Date
@@ -385,7 +420,8 @@ public struct UsageBucket: Codable, Equatable, Sendable, Identifiable {
 }
 
 public struct RangeReport: Codable, Equatable, Sendable {
-    public var family: ProviderFamily
+    /// Both providers when nil.
+    public var family: ProviderFamily?
     public var from: Date
     public var to: Date
     public var granularity: UsageGranularity
@@ -398,4 +434,6 @@ public struct RangeReport: Codable, Equatable, Sendable {
     public var averagePerActiveUSD: Double
     public var peak: UsageBucket?
     public var byModel: [ModelUsage]
+    public var unpricedModels: [String]
+    public var recentMonths: [MonthSummary] = []
 }

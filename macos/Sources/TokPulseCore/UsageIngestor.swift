@@ -113,6 +113,7 @@ public final class UsageIngestor: @unchecked Sendable {
                     case .rateLimits(let r): if latestRL == nil || r.observedAt > latestRL!.observedAt { latestRL = r }
                     }
                 }
+            default: break
             }
         }
         var stateJSON: String?
@@ -156,6 +157,14 @@ public struct UsageQuery: Sendable {
         var n = PricingTable.normalize(fast ? String(raw.dropLast(5)) : raw)
         if n.hasPrefix("claude-") { n.removeFirst(7) }
         return fast ? n + " (fast)" : n
+    }
+
+    public func todayTokens(now: Date = .now) -> Int64 {
+        let start = calendar.startOfDay(for: now)
+        return store.rows(family: nil, from: start, to: now.addingTimeInterval(3600))
+            .reduce(0) { sum, row in
+                sum + (TimeInterval(row.hour) >= start.timeIntervalSince1970 ? row.tokens.total : 0)
+            }
     }
 
     public func summary(family: ProviderFamily, now: Date = Date()) -> UsageSummary {
@@ -227,7 +236,7 @@ public struct UsageQuery: Sendable {
                             peakDay: (peak?.costUSD ?? 0) > 0 ? peak : nil, tokens: tokens)
     }
 
-    public func monthSummaries(family: ProviderFamily, now: Date = Date(), months: Int = 12) -> [MonthSummary] {
+    public func monthSummaries(family: ProviderFamily?, now: Date = Date(), months: Int = 12) -> [MonthSummary] {
         let mf = Self.monthFormatter; mf.timeZone = calendar.timeZone
         let thisMonth = calendar.date(from: calendar.dateComponents([.year, .month], from: now)) ?? now
         guard let from = calendar.date(byAdding: .month, value: -(months - 1), to: thisMonth) else { return [] }
@@ -242,32 +251,39 @@ public struct UsageQuery: Sendable {
 
     /// Arbitrary time range bucketed by local hour or local day. Every bucket in the range is present
     /// (zero-filled) so charts have a stable axis. Hour buckets are capped at 96, day buckets at 400.
-    public func range(family: ProviderFamily, from: Date, to: Date, granularity: UsageGranularity) -> RangeReport {
-        let start = granularity == .day ? calendar.startOfDay(for: from)
-                                        : calendar.dateInterval(of: .hour, for: from)?.start ?? from
-        let end = max(to, start.addingTimeInterval(1))
+    public func range(family: ProviderFamily?, from: Date, to: Date, granularity: UsageGranularity) -> RangeReport {
+        func bucketStart(_ date: Date) -> Date {
+            if granularity == .day { return calendar.startOfDay(for: date) }
+            return calendar.dateInterval(of: .hour, for: date)?.start ?? date
+        }
+        let start = bucketStart(from)
+        let step: Calendar.Component = granularity == .day ? .day : .hour
+        let cap = granularity == .day ? 400 : 96
+        let end = min(max(to, start.addingTimeInterval(1)), calendar.date(byAdding: step, value: cap, to: start) ?? to)
         let keyFmt = DateFormatter(); keyFmt.locale = Locale(identifier: "en_US_POSIX"); keyFmt.timeZone = calendar.timeZone
         keyFmt.dateFormat = granularity == .day ? "yyyy-MM-dd" : "yyyy-MM-dd'T'HH"
-        var agg: [String: (TokenCounts, Double)] = [:]
+        // Group by the instant. Both occurrences of a repeated local hour have their own bucket.
+        var agg: [Date: (TokenCounts, Double)] = [:]
         var byModel: [String: (TokenCounts, Double)] = [:]
+        var unpriced = Set<String>()
         var tokens = TokenCounts()
         for r in store.rows(family: family, from: start, to: end) {
             let d = Date(timeIntervalSince1970: TimeInterval(r.hour))
             guard d >= start, d < end else { continue }
-            let c = cost(r) ?? 0
-            let k = keyFmt.string(from: d)
+            let price = cost(r)
+            let c = price ?? 0
+            let k = bucketStart(d)
             let prev = agg[k] ?? (TokenCounts(), 0); agg[k] = (prev.0 + r.tokens, prev.1 + c)
             let mk = Self.displayModel(r.model)
+            if price == nil { unpriced.insert(mk) }
             let pm = byModel[mk] ?? (TokenCounts(), 0); byModel[mk] = (pm.0 + r.tokens, pm.1 + c)
             tokens = tokens + r.tokens
         }
         var buckets: [UsageBucket] = []
         var t = start
-        let step: Calendar.Component = granularity == .day ? .day : .hour
-        let cap = granularity == .day ? 400 : 96
         while t < end && buckets.count < cap {
             let k = keyFmt.string(from: t)
-            let v = agg[k] ?? (TokenCounts(), 0)
+            let v = agg[t] ?? (TokenCounts(), 0)
             buckets.append(UsageBucket(key: k, start: t, tokens: v.0, costUSD: v.1))
             t = calendar.date(byAdding: step, value: 1, to: t) ?? end
         }
@@ -278,7 +294,16 @@ public struct UsageQuery: Sendable {
                            tokens: tokens, activeBuckets: active, averagePerActiveUSD: total / Double(max(1, active)),
                            peak: (peak?.costUSD ?? 0) > 0 ? peak : nil,
                            byModel: byModel.map { ModelUsage(model: $0.key, tokens: $0.value.0, costUSD: $0.value.1) }
-                               .sorted { $0.costUSD > $1.costUSD })
+                               .sorted { $0.costUSD > $1.costUSD },
+                           unpricedModels: unpriced.sorted())
+    }
+
+    /// The current Monday-based week and the preceding 12 weeks, through today.
+    public func recentActivity(family: ProviderFamily?, now: Date = Date()) -> [UsageBucket] {
+        let today = calendar.startOfDay(for: now)
+        let daysSinceMonday = (calendar.component(.weekday, from: today) + 5) % 7
+        let start = calendar.date(byAdding: .day, value: -84 - daysSinceMonday, to: today) ?? today
+        return range(family: family, from: start, to: max(now, today.addingTimeInterval(1)), granularity: .day).buckets
     }
 
     public func currentMonth(now: Date = Date()) -> String {

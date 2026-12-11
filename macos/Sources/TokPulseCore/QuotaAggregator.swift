@@ -50,6 +50,9 @@ public struct MonitorSnapshot: Codable, Equatable, Sendable {
     public var health: HealthLevel
     public var healthReason: String?
     public var statusLine: StatusLineSummary
+    public var todayTokens: Int64? = nil
+    public var indexingUsageSources: Bool? = nil
+    public var codexQuotaStatus: ClientQuotaReading.Status? = nil
 
     public func family(_ f: ProviderFamily) -> FamilySnapshot { f == .claude ? claude : codex }
 }

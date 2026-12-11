@@ -76,7 +76,7 @@ internal static class Ui
             ? Gradient(Color.FromArgb((byte)(Dark ? 56 : 52), t.R, t.G, t.B), Dark ? Color.FromArgb(16, 255, 255, 255) : Color.FromArgb(140, 255, 255, 255))
             : Brush(Dark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(184, 255, 255, 255)),
         BorderThickness = new Thickness(1),
-        BorderBrush = Brush(Color.FromArgb((byte)(Dark ? 46 : 235), 255, 255, 255)),
+        BorderBrush = Brush(Fill(Dark ? 0.18 : 0.13)),
     };
 
     public static Rectangle CardDivider() => new() { Height = 1, Fill = Brush(Fill(0.11)) };
@@ -89,7 +89,7 @@ internal static class Ui
         return new Border
         {
             Child = content, CornerRadius = new CornerRadius(9), Padding = new Thickness(8, 6, 8, 6),
-            Background = Brush(Surface(0.78)), BorderThickness = new Thickness(1), BorderBrush = Brush(Fill(0.07)),
+            Background = Brush(Surface(0.78)), BorderThickness = new Thickness(1), BorderBrush = Brush(Fill(0.14)),
         };
     }
 
@@ -213,6 +213,9 @@ internal static class Ui
         var s = (DateTimeOffset.UtcNow - d.Value).TotalSeconds;
         return s < 60 ? "刚刚" : s < 3600 ? $"{(int)(s / 60)} 分钟前" : s < 86400 ? $"{(int)(s / 3600)} 小时前" : $"{(int)(s / 86400)} 天前";
     }
+
+    public static string QuotaPercent(double value)
+        => value > 0 && value < 0.1 ? "<0.1%" : value > 99.9 && value < 100 ? ">99.9%" : $"{value:0.#}%";
 
     public static string Countdown(DateTimeOffset to, DateTimeOffset now)
     {

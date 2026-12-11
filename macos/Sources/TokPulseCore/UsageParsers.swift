@@ -156,15 +156,8 @@ public enum CodexLineParser {
 
     /// `rate_limits` attached to token_count events. In API-key mode every window is null.
     public static func rateLimits(_ rl: [String: Any], at ts: Date) -> CodexRateLimitObservation? {
-        var windows: [QuotaWindow] = []
-        for key in ["primary", "secondary"] {
-            guard let w = rl.dict(key), let used = w.num("used_percent") ?? w.num("usedPercent") else { continue }
-            let minutes = (w.num("window_minutes") ?? w.num("windowDurationMins")).map { Int($0) }
-            var reset = DateParse.flexible(w["resets_at"] ?? w["resetsAt"])
-            if reset == nil, let secs = w.num("resets_in_seconds") { reset = ts.addingTimeInterval(secs) }
-            windows.append(QuotaWindow(id: key, label: QuotaLabels.forMinutes(minutes), usedPercent: used,
-                                       resetsAt: reset, windowMinutes: minutes, observedAt: ts, source: .codexSessionLog))
-        }
+        let id = rl.str("limit_id") ?? rl.str("limitId") ?? "codex"
+        let windows = CodexAppServer.quotaWindows(rl, limitID: id, source: .codexSessionLog, at: ts)
         guard !windows.isEmpty else { return nil }
         return CodexRateLimitObservation(observedAt: ts, windows: windows, planType: rl.str("plan_type"))
     }

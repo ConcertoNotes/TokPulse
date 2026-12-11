@@ -6,15 +6,42 @@ namespace TokPulse.Core;
 // Mirrors macos/Sources/TokPulseCore/Models.swift and protocol/snapshot.schema.json.
 
 public enum ClientKind { ClaudeCode, ClaudeDesktop, CodexCLI, CodexDesktop }
-public enum ProviderFamily { Claude, Codex }
+public enum ProviderFamily { Claude, Codex, Antigravity, Cursor, Dsh, Gemini, Kimi, OpenCode, Copilot, Devin }
 public enum AuthMode { OfficialSubscription, OfficialApiKey, ThirdPartyApi, CloudProvider, MixedMode, LoggedOut, Expired, Unknown }
 public enum AuthConfidence { Observed, Configured, Weak }
-public enum QuotaDataSource { ClaudeStatusLine, ClaudeDesktopLocalHistory, CodexAppServer, CodexSessionLog }
+public enum QuotaDataSource
+{
+    ClaudeStatusLine, ClaudeDesktopLocalHistory, CodexAppServer, CodexSessionLog,
+    KimiClient, GeminiClient, CopilotClient, AntigravityClient,
+}
 public enum HealthLevel { Unknown = 0, Ok = 1, Warning = 2, Critical = 3 }
 public enum Freshness { Live, Recent, Stale, None }
 
 public static class EnumText
 {
+    public static string UsageName(this ProviderFamily family) => family switch
+    {
+        ProviderFamily.Claude => "Claude Code",
+        ProviderFamily.Codex => "Codex",
+        ProviderFamily.Antigravity => "Antigravity",
+        ProviderFamily.Cursor => "Cursor",
+        ProviderFamily.Dsh => "DeepSeek Harness",
+        ProviderFamily.Gemini => "Gemini CLI",
+        ProviderFamily.Kimi => "Kimi Code",
+        ProviderFamily.OpenCode => "OpenCode",
+        ProviderFamily.Copilot => "GitHub Copilot CLI",
+        ProviderFamily.Devin => "Devin Local / CLI",
+        _ => throw new ArgumentOutOfRangeException(nameof(family)),
+    };
+
+    internal static string StorageKey(this ProviderFamily family) => family switch
+    {
+        ProviderFamily.Gemini => "gemini-cli",
+        ProviderFamily.Kimi => "kimi-code",
+        ProviderFamily.Copilot => "copilot-cli",
+        _ => family.ToString().ToLowerInvariant(),
+    };
+
     public static string DisplayName(this ClientKind c) => c switch
     {
         ClientKind.ClaudeCode => "Claude Code",
@@ -50,6 +77,10 @@ public static class EnumText
         QuotaDataSource.ClaudeStatusLine => "Claude Code 状态栏",
         QuotaDataSource.ClaudeDesktopLocalHistory => "Claude Desktop 本地记录",
         QuotaDataSource.CodexAppServer => "Codex 官方接口",
+        QuotaDataSource.KimiClient => "Kimi Code",
+        QuotaDataSource.GeminiClient => "Gemini CLI",
+        QuotaDataSource.CopilotClient => "Copilot CLI",
+        QuotaDataSource.AntigravityClient => "Antigravity CLI",
         _ => "Codex 会话日志",
     };
 
@@ -122,7 +153,7 @@ public sealed record QuotaWindow
     [JsonIgnore] public double RemainingPercent => 100 - UsedPercent;
 
     /// After the reset passes with no newer observation we wait — never assume 100 %.
-    public bool IsAwaitingUpdate(DateTimeOffset now) => ResetsAt is { } r && r <= now && ObservedAt < r;
+    public bool IsAwaitingUpdate(DateTimeOffset now) => ResetsAt is { } r && r <= now;
 
     /// How long a reading still describes the present: 30 min for windows of 5 h or less,
     /// 3 h for weekly windows. Older readings are shown grey with their age.
@@ -152,7 +183,7 @@ public sealed record AccountQuota
     public List<string> Notes { get; init; } = new();
 
     [JsonIgnore]
-    public string DisplayTitle => Identity.MaskedEmail ?? (Identity.ShortId is { } s ? $"账号 …{s}" : "官方账号");
+    public string DisplayTitle => Identity.MaskedEmail ?? (Identity.ShortId is { } s ? $"账号 …{s}" : Clients.Count == 0 ? Family.UsageName() : "官方账号");
 }
 
 public sealed class TokenCounts : IEquatable<TokenCounts>
@@ -206,9 +237,13 @@ public enum UsageGranularity { Hour, Day }
 /// Key: "2026-12-06T14" (hour) or "2026-12-06" (day), local time.
 public sealed record UsageBucket(string Key, DateTimeOffset Start, TokenCounts Tokens, double CostUSD);
 
-public sealed record RangeReport(ProviderFamily Family, DateTimeOffset From, DateTimeOffset To, UsageGranularity Granularity,
+/// Family is null for combined usage.
+public sealed record RangeReport(ProviderFamily? Family, DateTimeOffset From, DateTimeOffset To, UsageGranularity Granularity,
                                  List<UsageBucket> Buckets, double TotalCostUSD, TokenCounts Tokens, int ActiveBuckets,
-                                 double AveragePerActiveUSD, UsageBucket? Peak, List<ModelUsage> ByModel);
+                                 double AveragePerActiveUSD, UsageBucket? Peak, List<ModelUsage> ByModel, List<string> UnpricedModels)
+{
+    public List<MonthSummary> RecentMonths { get; init; } = new();
+}
 
 public sealed record ApiModeInfo(ClientKind Client, AuthMode Mode, string Label, string? EndpointHost);
 
@@ -234,6 +269,9 @@ public sealed record MonitorSnapshot
     public HealthLevel Health { get; init; }
     public string? HealthReason { get; init; }
     public required StatusLineSummary StatusLine { get; init; }
+    public long? TodayTokens { get; init; }
+    public bool? IndexingUsageSources { get; init; }
+    public ClientQuotaStatus? CodexQuotaStatus { get; init; }
 
     public FamilySnapshot For(ProviderFamily f) => f == ProviderFamily.Claude ? Claude : Codex;
 }

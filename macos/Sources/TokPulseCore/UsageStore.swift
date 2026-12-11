@@ -89,7 +89,7 @@ public final class UsageStore: @unchecked Sendable {
         defer { sqlite3_finalize(st) }
         sqlite3_bind_text(st, 1, path, -1, SQLITE_TRANSIENT)
         guard sqlite3_step(st) == SQLITE_ROW else { return nil }
-        let fam = ProviderFamily(rawValue: String(cString: sqlite3_column_text(st, 0))) ?? .claude
+        guard let fam = ProviderFamily(rawValue: String(cString: sqlite3_column_text(st, 0))) else { return nil }
         let state = sqlite3_column_text(st, 4).map { String(cString: $0) }
         return FileRecord(path: path, family: fam, size: sqlite3_column_int64(st, 1), offset: sqlite3_column_int64(st, 2),
                           inode: sqlite3_column_int64(st, 3), state: state)
@@ -202,16 +202,17 @@ public final class UsageStore: @unchecked Sendable {
         public var hour: Int64; public var model: String; public var long: Bool; public var tokens: TokenCounts
     }
 
-    public func rows(family: ProviderFamily, from: Date, to: Date) -> [Row] {
+    public func rows(family: ProviderFamily?, from: Date, to: Date) -> [Row] {
         lock.lock(); defer { lock.unlock() }
+        let familyFilter = family == nil ? "" : "AND family=?3"
         guard let st = prepare("""
         SELECT hour,model,long,input,output,cw5m,cw1h,cr,reasoning,requests FROM usage
-        WHERE family=? AND hour>=? AND hour<? ORDER BY hour
+        WHERE hour>=?1 AND hour<?2 \(familyFilter) ORDER BY hour
         """) else { return [] }
         defer { sqlite3_finalize(st) }
-        sqlite3_bind_text(st, 1, family.rawValue, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_int64(st, 2, Int64(from.timeIntervalSince1970 / 3600) * 3600)
-        sqlite3_bind_int64(st, 3, Int64(to.timeIntervalSince1970))
+        sqlite3_bind_int64(st, 1, Int64(from.timeIntervalSince1970 / 3600) * 3600)
+        sqlite3_bind_int64(st, 2, Int64(to.timeIntervalSince1970))
+        if let family { sqlite3_bind_text(st, 3, family.rawValue, -1, SQLITE_TRANSIENT) }
         var out: [Row] = []
         while sqlite3_step(st) == SQLITE_ROW {
             var t = TokenCounts()

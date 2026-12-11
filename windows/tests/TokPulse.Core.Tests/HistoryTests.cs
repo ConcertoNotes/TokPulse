@@ -78,6 +78,54 @@ public class AlertTests
 
 public class RangeTests
 {
+    [Fact] public void CombinedUsageAndRecentActivityUseTheSameLocalDay()
+    {
+        using var store = new UsageStore(null);
+        var tz = TimeZoneInfo.CreateCustomTimeZone("UTC+8", TimeSpan.FromHours(8), "UTC+8", "UTC+8");
+        var now = new DateTimeOffset(2026, 12, 11, 12, 0, 0, TimeSpan.FromHours(8));
+        var claude = new TokenCounts { Input = 1_000_000, Requests = 1 };
+        var codex = new TokenCounts { CacheRead = 900, Output = 100, Reasoning = 60, Requests = 1 };
+        store.Commit(new[]
+        {
+            new UsageEvent { DedupHash = 1, Timestamp = now.AddHours(-2), Family = ProviderFamily.Claude, Model = "claude-opus-5-5", Tokens = claude },
+            new UsageEvent { DedupHash = 2, Timestamp = now.AddHours(-1), Family = ProviderFamily.Codex, Model = "fixture-unpriced", Tokens = codex },
+        }, null);
+        var query = new UsageQuery(store, PricingTable.Bundled, tz);
+        var combined = query.Range(null, now, now, UsageGranularity.Day);
+        Assert.Equal(claude + codex, combined.Tokens);
+        Assert.Equal(1_001_000, combined.Tokens.Total);
+        Assert.Equal(4, combined.TotalCostUSD, 9);
+        Assert.Equal(new[] { "fixture-unpriced" }, combined.UnpricedModels);
+        Assert.Equal(codex, query.Range(ProviderFamily.Codex, now, now, UsageGranularity.Day).Tokens);
+        Assert.Equal(1_001_000, query.MonthSummaries(null, now).First().Tokens);
+        var activity = query.RecentActivity(null, now);
+        Assert.Equal("2026-09-14", activity[0].Key);
+        Assert.Equal("2026-12-11", activity[^1].Key);
+        Assert.Equal(combined.Tokens, activity[^1].Tokens);
+        Assert.Single(activity, day => day.Tokens.Total > 0);
+    }
+
+    [Fact] public void RepeatedLocalHourKeepsBothBuckets()
+    {
+        using var store = new UsageStore(null);
+        var tz = TimeZoneInfo.FindSystemTimeZoneById(OperatingSystem.IsWindows() ? "Pacific Standard Time" : "America/Los_Angeles");
+        var start = new DateTimeOffset(2026, 11, 1, 7, 0, 0, TimeSpan.Zero);
+        var tokens = new TokenCounts { Input = 1_000_000 };
+        store.Commit(new[]
+        {
+            new UsageEvent { DedupHash = 1, Timestamp = start.AddSeconds(3700), Family = ProviderFamily.Claude, Model = "claude-opus-5-5", Tokens = tokens },
+            new UsageEvent { DedupHash = 2, Timestamp = start.AddSeconds(7300), Family = ProviderFamily.Claude, Model = "claude-opus-5-5", Tokens = tokens },
+        }, null);
+        var query = new UsageQuery(store, PricingTable.Bundled, tz);
+        var report = query.Range(ProviderFamily.Claude, start, start.AddHours(25), UsageGranularity.Hour);
+        Assert.Equal(25, report.Buckets.Count);
+        Assert.Equal(2, report.ActiveBuckets);
+        Assert.Equal(report.Buckets[1].Key, report.Buckets[2].Key);
+        Assert.NotEqual(report.Buckets[1].Start, report.Buckets[2].Start);
+        Assert.Equal(new long[] { 1_000_000, 1_000_000 }, report.Buckets.Where(bucket => bucket.Tokens.Input > 0).Select(bucket => bucket.Tokens.Input));
+        Assert.Equal(8, report.TotalCostUSD, 9);
+    }
+
     [Fact] public void HourlyAndDailyBuckets()
     {
         using var store = new UsageStore(null);

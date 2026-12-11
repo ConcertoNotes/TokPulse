@@ -25,13 +25,14 @@
                  │                 会话日志 token_count.rate_limits            │  │   MonitorSnapshot
                  └───────────────────────────────────────────────────────────┘  ├─▶ (protocol/snapshot.schema.json)
                  ┌────────────── UsageProvider（本机 Token / API 等值费用）────┐  │      │
- 文件系统事件 ──▶ │  ~/.claude/projects/**/*.jsonl, ~/.codex/sessions/**       │──┘      ▼
+ 文件系统事件 ──▶ │  本地客户端会话，或用户导入的 Cursor 用量 CSV              │──┘      ▼
                  │  增量读取 → 去重 → 小时聚合（SQLite）→ 按需计价             │     Panel (SwiftUI / WinUI 3)
                  └───────────────────────────────────────────────────────────┘
 ```
 
 - **QuotaProvider 永远不会用 Token 数量推算额度**；UsageProvider 也不会读额度数据。
-- 认证检测（`ClaudeAuthResolver` / `CodexAuthResolver`）决定是否展示额度区域：只有 `officialSubscription`（或包含官方部分的 `mixedMode`）才有账号额度卡片。
+- Claude 和 Codex 的认证检测决定何时展示账号额度卡片。Kimi、Gemini、Copilot 和 Antigravity 的额度由 `ClientQuotaQuery` 调用官方客户端。共享的 `client-quota.mjs` 把客户端响应转换为百分比、剩余数量与重置时间，面板按所选来源异步查询并在内存保留读数。
+- `ClientUsageIngestor` 在后台读取新增来源的日志和只读数据库。用量按产生记录的工具归属，模型标价沿用共享价格表。Cursor CSV 仅导入计量字段，数据库以记录标识或行指纹去重。
 
 ## 2. 进程模型
 
@@ -41,7 +42,7 @@
 | Windows | `TokPulse.exe`（单进程：Win32 PetWindow + WinUI 3 面板） | 同上 |
 | 两者 | — | `tokpulse-statusline`：由 Claude Code 自己在刷新状态栏时调用，默认安装（可逐目录关闭）；毫秒级退出 |
 
-- 无本地 HTTP 服务、无 WebView、无 Electron、无第三方 UI 框架。
+- 两端使用原生 UI。Kimi Code 的官方客户端在单次查询期间运行临时回环服务，返回额度后退出。
 - **不保留共享 Rust 核心**：两端核心逻辑各约 1.5k 行，跨语言 FFI 会引入额外的构建链与常驻开销而没有实际复用价值。共享内容通过 `protocol/`（价格表、Schema、黄金测试样例）保证一致，两端测试断言相同的数值。
 
 ## 3. 目录结构

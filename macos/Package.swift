@@ -15,14 +15,14 @@ let package = Package(
         // No AppKit/SwiftUI so it can be unit-tested headless.
         .target(
             name: "TokPulseCore",
-            resources: [.copy("Resources/pricing.json")],
+            resources: [.copy("Resources/pricing.json"), .copy("Resources/dsh-history.mjs"), .copy("Resources/client-quota.mjs")],
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         // Menu bar app (AppKit + SwiftUI).
         .executableTarget(
             name: "TokPulse",
             dependencies: ["TokPulseCore"],
-            resources: [.copy("Resources/logo-mark.png")]   // generated from public/logo.png by scripts/make-brand-assets.swift
+            resources: [.copy("Resources/logo-mark.png"), .copy("Resources/ProviderIcons")]
         ),
         // Tiny Claude Code status line helper. Foundation only, no Core dependency,
         // so it starts in a few milliseconds every time Claude Code refreshes its status line.

@@ -92,6 +92,53 @@ final class AlertTests: XCTestCase {
 }
 
 final class RangeTests: XCTestCase {
+    func testCombinedUsageAndRecentActivityUseTheSameLocalDay() throws {
+        let store = try UsageStore(inMemory: ())
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Taipei"))
+        let now = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 11, hour: 12)))
+        var claude = TokenCounts(); claude.input = 1_000_000; claude.requests = 1
+        var codex = TokenCounts(); codex.cacheRead = 900; codex.output = 100; codex.reasoning = 60; codex.requests = 1
+        try store.commit(events: [
+            .init(dedupHash: 1, timestamp: now - 7200, family: .claude, model: "claude-opus-5-5", longContext: false, tokens: claude),
+            .init(dedupHash: 2, timestamp: now - 3600, family: .codex, model: "fixture-unpriced", longContext: false, tokens: codex)
+        ], file: nil)
+        let query = UsageQuery(store: store, pricing: .bundled, calendar: cal)
+        let combined = query.range(family: nil, from: now, to: now, granularity: .day)
+        XCTAssertEqual(combined.tokens, claude + codex)
+        XCTAssertEqual(combined.tokens.total, 1_001_000)
+        XCTAssertEqual(combined.totalCostUSD, 4, accuracy: 1e-9)
+        XCTAssertEqual(combined.unpricedModels, ["fixture-unpriced"])
+        XCTAssertEqual(query.range(family: .codex, from: now, to: now, granularity: .day).tokens, codex)
+        XCTAssertEqual(query.monthSummaries(family: nil, now: now).first?.tokens, 1_001_000)
+
+        let activity = query.recentActivity(family: nil, now: now)
+        XCTAssertEqual(activity.first?.key, "2026-09-14")
+        XCTAssertEqual(activity.last?.key, "2026-12-11")
+        XCTAssertEqual(activity.last?.tokens, combined.tokens)
+        XCTAssertEqual(activity.filter { $0.tokens.total > 0 }.count, 1)
+    }
+
+    func testRepeatedLocalHourKeepsBothBuckets() throws {
+        let store = try UsageStore(inMemory: ())
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let start = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-11-01T07:00:00Z"))
+        var tokens = TokenCounts(); tokens.input = 1_000_000
+        try store.commit(events: [
+            .init(dedupHash: 1, timestamp: start + 3700, family: .claude, model: "claude-opus-5-5", longContext: false, tokens: tokens),
+            .init(dedupHash: 2, timestamp: start + 7300, family: .claude, model: "claude-opus-5-5", longContext: false, tokens: tokens)
+        ], file: nil)
+        let query = UsageQuery(store: store, pricing: .bundled, calendar: cal)
+        let report = query.range(family: .claude, from: start, to: start + 25 * 3600, granularity: .hour)
+        XCTAssertEqual(report.buckets.count, 25)
+        XCTAssertEqual(report.activeBuckets, 2)
+        XCTAssertEqual(report.buckets[1].key, report.buckets[2].key)
+        XCTAssertNotEqual(report.buckets[1].id, report.buckets[2].id)
+        XCTAssertEqual(report.buckets.filter { $0.tokens.input > 0 }.map(\.tokens.input), [1_000_000, 1_000_000])
+        XCTAssertEqual(report.totalCostUSD, 8, accuracy: 1e-9)
+    }
+
     func testMonthlyChartStopsAtTodayWhenDaylightSavingStarts() throws {
         let store = try UsageStore(inMemory: ())
         var calendar = Calendar(identifier: .gregorian)

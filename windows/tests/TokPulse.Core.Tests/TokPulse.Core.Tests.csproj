@@ -16,5 +16,6 @@
     <Compile Include="..\..\src\TokPulse.Win32\PetRenderer.cs" Link="Linked\PetRenderer.cs" />
     <EmbeddedResource Include="..\..\src\TokPulse.Win32\logo-mark-256.rgba" LogicalName="logo-mark-256.rgba" />
     <None Include="..\..\..\protocol\fixtures\*.jsonl" LinkBase="Fixtures" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\..\protocol\fixtures\client-usage.json" LinkBase="Fixtures" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

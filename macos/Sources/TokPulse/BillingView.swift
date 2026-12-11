@@ -1,6 +1,7 @@
+import AppKit
 import SwiftUI
-import Charts
 import TokPulseCore
+import UniformTypeIdentifiers
 
 enum BillingRange: String, CaseIterable, Identifiable {
     case today = "今日", week = "7 天", month30 = "30 天", calendarMonth = "按月", custom = "自定义"
@@ -9,416 +10,309 @@ enum BillingRange: String, CaseIterable, Identifiable {
 
 struct BillingView: View {
     let engine: MonitorEngine
-    let family: ProviderFamily
-    @State private var range: BillingRange = BillingRange(rawValue: ProcessInfo.processInfo.environment["TOKPULSE_RANGE"] ?? "") ?? .calendarMonth
+    let family: ProviderFamily?
+    let scrollToTop: () -> Void
 
-    var body: some View {
-        VStack(spacing: 9) {
-            RangePills(selection: $range)
-            switch range {
-            case .calendarMonth: MonthBillingSection(engine: engine, family: family)
-            default: RangeBillingSection(engine: engine, family: family, range: range)
-            }
-        }
+    @State private var range = BillingRange(rawValue: ProcessInfo.processInfo.environment["TOKPULSE_RANGE"] ?? "") ?? .week
+    @State private var metric = UsageMetric.tokens
+    @State private var month = UsageQuery.monthString(.now)
+    @State private var customFrom = Calendar.current.date(byAdding: .day, value: -6, to: Calendar.current.startOfDay(for: .now))!
+    @State private var customTo = Calendar.current.startOfDay(for: .now)
+    @State private var report: RangeReport?
+    @State private var reportFilter: Filter?
+    @State private var reportFailed = false
+    @State private var reportRequest: UUID?
+    @State private var activity: [UsageBucket] = []
+    @State private var activityFamily: ProviderFamily?
+    @State private var activityRequest: UUID?
+    @State private var detailsExpanded = false
+    @State private var modelsExpanded = false
+
+    private struct Filter: Equatable {
+        let family: ProviderFamily?
+        let range: BillingRange
+        let month: String?
+        let customFrom: Date?
+        let customTo: Date?
     }
-}
 
-struct RangePills: View {
-    @Binding var selection: BillingRange
-    @Environment(\.colorScheme) private var scheme
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(BillingRange.allCases) { r in
-                Button { selection = r } label: {
-                    Text(r.rawValue)
-                        .font(.system(size: 11, weight: selection == r ? .semibold : .regular))
-                        .foregroundStyle(selection == r ? Theme.coralDeep : Color.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(selection == r ? (scheme == .dark ? Color.white.opacity(0.14) : Color.white.opacity(0.85)) : .clear))
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-            }
-        }
-        .padding(2)
-        .background(Capsule().fill(Color.primary.opacity(0.05)))
-    }
-}
-
-// MARK: - Calendar month
-
-struct MonthBillingSection: View {
-    let engine: MonitorEngine
-    let family: ProviderFamily
-    @State private var month: String = UsageQuery.monthString(Date())
-    @State private var loadedBilling: MonthBilling?
-    @State private var history: [MonthSummary] = []
-    @State private var expanded = false
-
-    private var isCurrentMonth: Bool { month >= UsageQuery.monthString(Date()) }
-    private var data: MonthBilling? {
-        guard let loadedBilling, loadedBilling.month == month, loadedBilling.family == family else { return nil }
-        return loadedBilling
+    private var filter: Filter {
+        Filter(family: family, range: range, month: range == .calendarMonth ? month : nil,
+               customFrom: range == .custom ? customFrom : nil, customTo: range == .custom ? customTo : nil)
     }
 
     var body: some View {
         VStack(spacing: 9) {
-            HeroCard(title: {
-                HStack(spacing: 8) {
-                    Button { shift(-1) } label: { Image(systemName: "chevron.left") }.buttonStyle(.plain)
-                    Text("\(Fmt.monthTitle(month)) · 花费")
-                    Button { shift(1) } label: { Image(systemName: "chevron.right") }.buttonStyle(.plain)
-                        .disabled(isCurrentMonth).opacity(isCurrentMonth ? 0.3 : 1)
+            if family == .cursor { cursorImport }
+            UsagePills(values: BillingRange.allCases, selection: $range) { $0.rawValue }
+            if range == .calendarMonth { monthPicker }
+            if range == .custom { customPicker }
+            if reportFilter == filter, let report {
+                summary(report)
+                UsageTrendChart(points: chartPoints(report), slotCount: range == .calendarMonth ? daysInMonth : report.buckets.count,
+                                ticks: axisLabels(report), metric: $metric, totals: report.tokens,
+                                hourly: report.granularity == .hour)
+                if activityFamily == family, !activity.isEmpty {
+                    ActivityHeatmap(days: activity, selectedDay: range == .custom && customFrom == customTo ? customFrom : nil,
+                                    onSelect: selectDay)
                 }
-            }, amount: data?.totalCostUSD ?? 0,
-            tiles: [("日均", Fmt.usd(data?.averageDailyCostUSD ?? 0)), ("活跃天数", "\(data?.activeDays ?? 0) 天"),
-                    ("最高一天", data?.peakDay.map { Fmt.usd($0.costUSD) } ?? "—")],
-            caption: "按 API 标价折算 · \(Fmt.tokens(data?.tokens.total ?? 0)) tokens")
-            CostChart(title: "每日花费", points: chartPoints, slotCount: daysInMonth,
-                      xLabels: [1, 8, 15, 22, daysInMonth].map { ($0 - 1, "\($0)日") })
-            DetailList(title: "每日明细", rows: (data?.days ?? []).filter { $0.tokens.total > 0 }.reversed()
-                .map { DetailRow(id: $0.day, label: Fmt.dayLabel($0.day), tokens: $0.tokens.total, cost: $0.costUSD) }, expanded: $expanded)
-            summaryCard
-        }
-        .onAppear(perform: load)
-        .onChange(of: family) { load() }
-    }
-
-    private var summaryCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("每月汇总").font(.system(size: 12.5, weight: .semibold))
-            CardDivider()
-            if history.isEmpty { Text("暂无历史").font(.system(size: 12)).foregroundStyle(.secondary) }
-            VStack(spacing: 2) {
-                ForEach(history.prefix(3)) { m in
-                    Button { month = m.month; expanded = false; load() } label: {
-                        HStack {
-                            Text(Fmt.monthTitle(m.month)).font(.system(size: 11.5, weight: m.month == month ? .semibold : .medium))
-                            Spacer()
-                            Text(Fmt.tokens(m.tokens)).font(.system(size: 11, design: .rounded)).foregroundStyle(.secondary)
-                            Text(Fmt.usd(m.costUSD)).font(.system(size: 11.5, weight: .semibold, design: .rounded)).foregroundStyle(Theme.coral)
-                                .frame(width: 70, alignment: .trailing)
-                        }
-                        .padding(.horizontal, 8).padding(.vertical, 6)
-                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(m.month == month ? Color.white.opacity(0.75) : Color.clear)
-                            .shadow(color: .black.opacity(m.month == month ? 0.05 : 0), radius: 3, y: 1))
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+                if !report.byModel.isEmpty {
+                    UsageModelsCard(models: report.byModel, metric: metric, unpriced: report.unpricedModels, expanded: $modelsExpanded)
                 }
+                detailList(report)
+                if range == .calendarMonth { monthHistory(report.recentMonths) }
+            } else if reportFilter == filter && reportFailed {
+                Text("暂时无法读取本机用量").font(.system(size: 12)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 80).card()
+            } else {
+                LoadingCard()
             }
         }
-        .padding(12)
+        .onChange(of: filter, initial: true) {
+            detailsExpanded = false
+            modelsExpanded = false
+            loadReport()
+        }
+        .onChange(of: family, initial: true) { loadActivity() }
+        .onChange(of: engine.lastRefreshAt) { loadReport(); loadActivity() }
+        .onDisappear { reportRequest = nil; activityRequest = nil }
+    }
+
+    private var cursorImport: some View {
+        HStack(spacing: 8) {
+            Text(engine.cursorImportMessage ?? "导入 Cursor 用量页导出的 CSV")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("导入 CSV") {
+                let panel = NSOpenPanel()
+                panel.title = "导入 Cursor 用量"
+                panel.allowedContentTypes = [.commaSeparatedText]
+                NSApp.activate(ignoringOtherApps: true)
+                panel.begin { response in
+                    if response == .OK, let url = panel.url { engine.importCursor(from: url) }
+                }
+            }
+            .controlSize(.small)
+        }
+        .padding(10)
         .card()
     }
-
-    private var daysInMonth: Int {
-        guard let d = UsageQuery.monthDate(month) else { return 31 }
-        return Calendar.current.range(of: .day, in: .month, for: d)?.count ?? 31
-    }
-    private var chartPoints: [CostChartPoint] {
-        (data?.days ?? []).compactMap { day in
-            guard let number = Int(day.day.suffix(2)), (1...daysInMonth).contains(number) else { return nil }
-            return CostChartPoint(slot: number - 1, label: Fmt.dayLabel(day.day), cost: day.costUSD)
-        }
-    }
-    private func shift(_ by: Int) {
-        guard let d = UsageQuery.monthDate(month), let n = Calendar.current.date(byAdding: .month, value: by, to: d) else { return }
-        month = UsageQuery.monthString(n); expanded = false; load()
-    }
-    private func load() { engine.billing(family: family, month: month) { r in loadedBilling = r?.0; history = r?.1 ?? [] } }
-}
-
-// MARK: - Today (hourly) / 7 days / 30 days / custom
-
-struct RangeBillingSection: View {
-    let engine: MonitorEngine
-    let family: ProviderFamily
-    let range: BillingRange
-    @State private var report: RangeReport?
-    @State private var requestID: UUID?
-    @State private var expanded = false
-    @State private var customFrom = Calendar.current.date(byAdding: .day, value: -6, to: Calendar.current.startOfDay(for: Date()))!
-    @State private var customTo = Date()
-
-    var body: some View {
-        VStack(spacing: 9) {
-            if range == .custom { customPicker }
-            HeroCard(title: { Text("\(title) · 花费") }, amount: report?.totalCostUSD ?? 0, tiles: tiles,
-                     caption: "按 API 标价折算 · \(Fmt.tokens(report?.tokens.total ?? 0)) tokens · \(report?.tokens.requests ?? 0) 次请求")
-            CostChart(title: hourly ? "每小时花费" : "每日花费", points: chartPoints,
-                      slotCount: report?.buckets.count ?? 0, xLabels: xLabels)
-            if let models = report?.byModel, !models.isEmpty { modelCard(models) }
-            DetailList(title: hourly ? "时段明细" : "每日明细", rows: detailRows, expanded: $expanded)
-        }
-        .onAppear(perform: load)
-        .onChange(of: family) { load() }
-        .onChange(of: range) { expanded = false; load() }
-        .onChange(of: customFrom) { load() }
-        .onChange(of: customTo) { load() }
-    }
-
-    private var hourly: Bool { report?.granularity == .hour }
 
     private var title: String {
         switch range {
         case .today: return "今日"
         case .week: return "近 7 天"
         case .month30: return "近 30 天"
-        default:
-            let f = DateFormatter(); f.dateFormat = "M/d"
-            return "\(f.string(from: customFrom)) – \(f.string(from: customTo))"
+        case .calendarMonth: return Fmt.monthTitle(month)
+        case .custom:
+            let from = Self.shortDay.string(from: customFrom)
+            return customFrom == customTo ? from : "\(from) – \(Self.shortDay.string(from: customTo))"
         }
     }
 
-    private var tiles: [(String, String)] {
-        guard let r = report else { return [("—", "—"), ("—", "—"), ("—", "—")] }
-        if hourly {
-            return [("活跃时段", "\(r.activeBuckets) 小时"), ("时均", Fmt.usd(r.averagePerActiveUSD)),
-                    ("最高时段", r.peak.map { "\(hourLabel($0.start)) \(Fmt.usd($0.costUSD))" } ?? "—")]
+    private func summary(_ report: RangeReport) -> some View {
+        let tokens = report.tokens
+        let hasEstimate = report.unpricedModels.count < report.byModel.count || report.unpricedModels.isEmpty
+        let cost = hasEstimate ? Fmt.usd(report.totalCostUSD) : "—"
+        let hourly = report.granularity == .hour
+        let count = max(1, report.activeBuckets)
+        let peak = report.buckets.map(\.tokens.total).max() ?? 0
+        let tiles = metric == .tokens
+            ? [("活跃\(hourly ? "小时" : "天数")", "\(report.activeBuckets) \(hourly ? "小时" : "天")"),
+               (hourly ? "活跃时均" : "活跃日均", Fmt.tokens(tokens.total / Int64(count))),
+               (hourly ? "最高时段" : "最高一天", peak > 0 ? Fmt.tokens(peak) : "—")]
+            : [("活跃\(hourly ? "小时" : "天数")", "\(report.activeBuckets) \(hourly ? "小时" : "天")"),
+               (hourly ? "活跃时均" : "活跃日均", hasEstimate ? Fmt.usd(report.averagePerActiveUSD) : "—"),
+               (hourly ? "最高时段" : "最高一天", report.peak.map { Fmt.usd($0.costUSD) } ?? "—")]
+        return VStack(spacing: 6) {
+            UsagePulseCapsule(
+                title: "\(title) · \(metric == .tokens ? "Token" : "API 等值费用")",
+                value: metric == .tokens ? Fmt.tokens(tokens.total) : cost,
+                subtitle: metric == .tokens ? "\(tokens.requests) 条用量记录" : "按 API 标价折算",
+                secondary: metric == .tokens ? "估算费用 \(cost)" : "\(Fmt.tokens(tokens.total)) Token",
+                tokenTotal: tokens.total
+            )
+            HStack(spacing: 6) {
+                ForEach(tiles.indices, id: \.self) { StatTile(title: tiles[$0].0, value: tiles[$0].1) }
+            }
+            if !report.unpricedModels.isEmpty {
+                Text("\(report.unpricedModels.count) 个模型缺少标价，未计入费用")
+                    .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .help(report.unpricedModels.joined(separator: "、"))
+            }
         }
-        return [("日均", Fmt.usd(r.averagePerActiveUSD)), ("活跃天数", "\(r.activeBuckets) 天"),
-                ("最高一天", r.peak.map { Fmt.usd($0.costUSD) } ?? "—")]
     }
 
-    private var chartPoints: [CostChartPoint] {
-        (report?.buckets ?? []).enumerated().map { index, bucket in
-            let label = hourly ? "\(Fmt.dayLabel(String(bucket.key.prefix(10)))) \(hourLabel(bucket.start))" : Fmt.dayLabel(bucket.key)
-            return CostChartPoint(slot: index, label: label, cost: bucket.costUSD)
+    private var monthPicker: some View {
+        HStack {
+            Button { shiftMonth(-1) } label: { Image(systemName: "chevron.left").padding(5) }
+                .accessibilityLabel("上个月")
+            Spacer(minLength: 0)
+            Text(Fmt.monthTitle(month)).font(.system(size: 11.5, weight: .medium)).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Button { shiftMonth(1) } label: { Image(systemName: "chevron.right").padding(5) }
+                .accessibilityLabel("下个月")
+                .disabled(month >= UsageQuery.monthString(.now))
         }
-    }
-    private var xLabels: [(Int, String)] {
-        guard let b = report?.buckets, !b.isEmpty else { return [] }
-        let f = DateFormatter(); f.dateFormat = hourly ? "H时" : "M/d"
-        let last = b.count - 1
-        let indices = [0, last / 3, last * 2 / 3, last]
-        return Array(Set(indices)).sorted().map { ($0, f.string(from: b[$0].start)) }
-    }
-
-    private var detailRows: [DetailRow] {
-        (report?.buckets ?? []).filter { $0.tokens.total > 0 }.reversed().map {
-            DetailRow(id: $0.key,
-                      label: hourly ? "\(dayPrefix($0.start))\(hourLabel($0.start))–\(hourLabel($0.start.addingTimeInterval(3600)))" : Fmt.dayLabel($0.key),
-                      tokens: $0.tokens.total, cost: $0.costUSD)
-        }
-    }
-
-    private func hourLabel(_ d: Date) -> String { let f = DateFormatter(); f.dateFormat = "HH:00"; return f.string(from: d) }
-    private func dayPrefix(_ d: Date) -> String {
-        guard range == .custom else { return "" }
-        let f = DateFormatter(); f.dateFormat = "M/d "; return f.string(from: d)
-    }
-
-    private func modelCard(_ models: [ModelUsage]) -> some View {
-        let total = max(1, models.reduce(Int64(0)) { $0 + $1.tokens.total })
-        return VStack(alignment: .leading, spacing: 6) {
-            Text("模型分布").font(.system(size: 12.5, weight: .semibold))
-            CardDivider()
-            ForEach(models.prefix(3)) { ModelRow(model: $0, total: total) }
-        }
-        .padding(12)
-        .card()
+        .buttonStyle(.plain)
+        .padding(.horizontal, 6)
     }
 
     private var customPicker: some View {
-        HStack(spacing: 6) {
-            DatePicker("", selection: $customFrom, in: ...customTo, displayedComponents: .date).labelsHidden()
-            Text("至").font(.system(size: 11)).foregroundStyle(.secondary)
-            DatePicker("", selection: $customTo, in: customFrom...Date(), displayedComponents: .date).labelsHidden()
-            Spacer(minLength: 0)
-            Text(customHint).font(.system(size: 10)).foregroundStyle(.secondary)
-        }
-        .datePickerStyle(.field)
-        .controlSize(.small)
-        .padding(10)
-        .card()
-    }
-
-    private var customHint: String {
-        Calendar.current.dateComponents([.day], from: customFrom, to: customTo).day ?? 0 <= 1 ? "按小时" : "按天"
-    }
-
-    private func load() {
         let cal = Calendar.current
-        let now = Date()
-        var from: Date, to: Date, g: UsageGranularity
-        switch range {
-        case .today: from = cal.startOfDay(for: now); to = now; g = .hour
-        case .week: from = cal.date(byAdding: .day, value: -6, to: cal.startOfDay(for: now))!; to = now; g = .day
-        case .month30: from = cal.date(byAdding: .day, value: -29, to: cal.startOfDay(for: now))!; to = now; g = .day
-        default:
-            from = cal.startOfDay(for: customFrom)
-            to = min(now, cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: customTo))!)
-            if let maxFrom = cal.date(byAdding: .day, value: -366, to: to), from < maxFrom { from = maxFrom }   // ≤ 1 year
-            g = to.timeIntervalSince(from) <= 2 * 86400 ? .hour : .day                                        // ≤ 2 days → hourly
+        let earliest = cal.date(byAdding: .day, value: -365, to: customTo)!
+        let latest = min(Date(), cal.date(byAdding: .day, value: 366, to: customFrom)!.addingTimeInterval(-1))
+        return HStack(spacing: 6) {
+            DatePicker("起始日期", selection: $customFrom, in: earliest...customTo, displayedComponents: .date).labelsHidden()
+            Text("至").font(.system(size: 11)).foregroundStyle(.secondary)
+            DatePicker("结束日期", selection: $customTo, in: customFrom...latest, displayedComponents: .date).labelsHidden()
+            Spacer(minLength: 0)
         }
-        let id = UUID()
-        requestID = id
-        report = nil
-        engine.range(family: family, from: from, to: to, granularity: g) { result in
-            if requestID == id { report = result }
+        .datePickerStyle(.field).controlSize(.small)
+        .padding(10).card()
+    }
+
+    private func chartPoints(_ report: RangeReport) -> [UsageChartPoint] {
+        report.buckets.enumerated().map { index, bucket in
+            let label = report.granularity == .hour ? Self.dayHour.string(from: bucket.start) : Fmt.dayLabel(bucket.key)
+            return UsageChartPoint(slot: index, label: label, bucket: bucket)
         }
     }
-}
 
-// MARK: - shared pieces
-
-struct HeroCard<Title: View>: View {
-    @ViewBuilder var title: () -> Title
-    let amount: Double
-    let tiles: [(String, String)]
-    let caption: String
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            title().font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-            Text(Fmt.usd(amount))
-                .font(.system(size: 26, weight: .semibold, design: .rounded))
-                .foregroundStyle(Theme.coral)
-                .contentTransition(.numericText())
-            HStack(spacing: 6) { ForEach(tiles.indices, id: \.self) { StatTile(title: tiles[$0].0, value: tiles[$0].1) } }
-            Text(caption).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card(tint: Theme.coral)
+    private var daysInMonth: Int {
+        guard let first = UsageQuery.monthDate(month) else { return 31 }
+        return Calendar.current.range(of: .day, in: .month, for: first)?.count ?? 31
     }
-}
 
-struct CostChartPoint: Identifiable {
-    let slot: Int
-    let label: String
-    let cost: Double
-    var id: Int { slot }
-}
+    private func axisLabels(_ report: RangeReport) -> [(Int, String)] {
+        if range == .calendarMonth {
+            return [1, 8, 15, 22, daysInMonth].map { ($0 - 1, "\($0)日") }
+        }
+        guard !report.buckets.isEmpty else { return [] }
+        let last = report.buckets.count - 1
+        let fmt = report.granularity == .hour ? Self.hourTick : Self.shortDay
+        return Set([0, last / 3, last * 2 / 3, last]).sorted().map { ($0, fmt.string(from: report.buckets[$0].start)) }
+    }
 
-struct CostChart: View {
-    let title: String
-    let points: [CostChartPoint]
-    let slotCount: Int
-    let xLabels: [(Int, String)]
-    @State private var hoveredSlot: Int?
-
-    var body: some View {
-        let hovered = points.first { $0.slot == hoveredSlot }
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(title).font(.system(size: 12.5, weight: .semibold))
-                Spacer(minLength: 0)
-                if let hovered {
-                    HStack(spacing: 6) {
-                        Text(hovered.label).foregroundStyle(.secondary)
-                        Text(Fmt.usd(hovered.cost)).fontWeight(.semibold).monospacedDigit()
-                    }
-                    .font(.system(size: 10.5))
-                    .lineLimit(1)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(.primary.opacity(0.06), in: Capsule())
-                }
-            }
-            .frame(height: 22)
+    private func detailList(_ report: RangeReport) -> some View {
+        let hourly = report.granularity == .hour
+        let active = report.buckets.filter { $0.tokens.total > 0 }.reversed()
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(hourly ? "时段明细" : "每日明细").font(.system(size: 12.5, weight: .semibold))
             CardDivider()
-            Chart {
-                if let hovered {
-                    RuleMark(x: .value("日期", Double(hovered.slot)))
-                        .foregroundStyle(Theme.coral.opacity(0.35))
-                        .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
-                        .accessibilityHidden(true)
-                }
-                ForEach(points) { point in
-                    BarMark(x: .value("日期", Double(point.slot)), y: .value("费用", point.cost),
-                            width: .fixed(min(5, 232 / Double(max(1, slotCount)))))
-                        .foregroundStyle(LinearGradient(colors: [Theme.coral.opacity(hoveredSlot == point.slot ? 1 : 0.85), Theme.coral.opacity(0.45)],
-                                                        startPoint: .top, endPoint: .bottom))
-                        .cornerRadius(2)
-                        .accessibilityLabel(point.label)
-                        .accessibilityValue(Fmt.usd(point.cost))
-                }
+            if active.isEmpty { Text("这段时间暂无用量").font(.system(size: 11.5)).foregroundStyle(.secondary) }
+            ForEach(detailsExpanded ? Array(active) : Array(active.prefix(4))) { bucket in
+                let label = hourly ? Self.dayHour.string(from: bucket.start) : Fmt.dayLabel(bucket.key)
+                historyRow(label, tokens: bucket.tokens.total, cost: bucket.costUSD)
             }
-            .chartXScale(domain: -0.5...(Double(max(1, slotCount)) - 0.5), range: .plotDimension(padding: 15))
-            .chartXAxis {
-                AxisMarks(values: xLabels.map { Double($0.0) }) { mark in
-                    AxisTick(length: 3).foregroundStyle(.secondary.opacity(0.3))
-                    AxisValueLabel(centered: false, anchor: .top, collisionResolution: .disabled) {
-                        if let x = mark.as(Double.self), let label = xLabels.first(where: { Double($0.0) == x })?.1 {
-                            Text(label).font(.system(size: 10))
-                        }
-                    }
-                }
+            if active.count > 4 {
+                UsageExpandButton(expanded: $detailsExpanded, title: "展开全部 \(active.count) 项")
             }
-            .chartYAxis {
-                AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { v in
-                    AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3])).foregroundStyle(Color.primary.opacity(0.12))
-                    AxisValueLabel {
-                        if let d = v.as(Double.self) {
-                            Text(String(format: d == 0 || d >= 10 ? "$%.0f" : d < 1 ? "$%.2f" : "$%.1f", d)).font(.system(size: 10))
-                        }
-                    }
-                }
-            }
-            .chartOverlay { proxy in
-                GeometryReader { geometry in
-                    Rectangle().fill(.clear).contentShape(Rectangle())
-                        .onContinuousHover { phase in
-                            guard case .active(let location) = phase,
-                                  let plot = proxy.plotFrame.map({ geometry[$0] }), plot.contains(location),
-                                  let x: Double = proxy.value(atX: location.x - plot.minX) else {
-                                hoveredSlot = nil
-                                return
-                            }
-                            hoveredSlot = Int(exactly: x.rounded())
-                        }
-                }
-            }
-            .frame(height: 92)
         }
-        .padding(12)
-        .card()
+        .padding(12).card()
     }
-}
 
-struct DetailRow: Identifiable { let id: String; let label: String; let tokens: Int64; let cost: Double }
-
-struct DetailList: View {
-    let title: String
-    let rows: [DetailRow]
-    @Binding var expanded: Bool
-    var body: some View {
+    private func monthHistory(_ months: [MonthSummary]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.system(size: 12.5, weight: .semibold))
+            Text("每月汇总").font(.system(size: 12.5, weight: .semibold))
             CardDivider()
-            if rows.isEmpty { Text("这段时间暂无用量").font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.vertical, 4) }
-            VStack(spacing: 2) {
-                ForEach(Array((expanded ? rows : Array(rows.prefix(4))).enumerated()), id: \.element.id) { i, r in
-                    HStack {
-                        Text(r.label).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
-                        Spacer()
-                        Text(Fmt.tokens(r.tokens)).font(.system(size: 11, design: .rounded)).foregroundStyle(.secondary).frame(width: 60, alignment: .trailing)
-                        Text(Fmt.usd(r.cost)).font(.system(size: 11.5, weight: .semibold, design: .rounded)).foregroundStyle(Theme.coral).frame(width: 64, alignment: .trailing)
-                    }
-                    .padding(.horizontal, 8).padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(i % 2 == 0 ? 0.55 : 0.0)))
-                }
-            }
-            if rows.count > 4 {
-                Button { withAnimation(.snappy) { expanded.toggle() } } label: {
-                    HStack(spacing: 4) {
-                        Text(expanded ? "收起明细" : "展开全部 \(rows.count) 项")
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                    }
-                    .font(.system(size: 10.5, weight: .medium)).foregroundStyle(Theme.coralDeep)
-                    .frame(maxWidth: .infinity).contentShape(Rectangle())
+            if months.isEmpty { Text("暂无历史").font(.system(size: 11.5)).foregroundStyle(.secondary) }
+            ForEach(months.prefix(3)) { item in
+                Button { month = item.month } label: {
+                    historyRow(Fmt.monthTitle(item.month), tokens: item.tokens, cost: item.costUSD)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(.top, 2)
+                .accessibilityAddTraits(item.month == month ? .isSelected : [])
             }
         }
-        .padding(12)
-        .card()
+        .padding(12).card()
     }
+
+    private func historyRow(_ label: String, tokens: Int64, cost: Double) -> some View {
+        HStack {
+            Text(label).font(.system(size: 11.5, weight: .medium)).lineLimit(1)
+            Spacer(minLength: 6)
+            Text(Fmt.tokens(tokens)).foregroundStyle(.secondary)
+            Text(Fmt.usd(cost)).foregroundStyle(Theme.coralDeep)
+                .frame(minWidth: 58, alignment: .trailing)
+        }
+        .font(.system(size: 11, design: .rounded)).monospacedDigit()
+        .padding(.vertical, 4)
+    }
+
+    private func selectDay(_ day: Date) {
+        customFrom = day
+        customTo = day
+        range = .custom
+        scrollToTop()
+    }
+
+    private func shiftMonth(_ by: Int) {
+        guard let date = UsageQuery.monthDate(month), let next = Calendar.current.date(byAdding: .month, value: by, to: date) else { return }
+        month = UsageQuery.monthString(next)
+    }
+
+    private func loadReport() {
+        let cal = Calendar.current
+        let now = Date()
+        let today = cal.startOfDay(for: now)
+        var from: Date
+        var end = now
+        var granularity = UsageGranularity.day
+        switch range {
+        case .today:
+            from = today
+            granularity = .hour
+        case .week:
+            from = cal.date(byAdding: .day, value: -6, to: today)!
+        case .month30:
+            from = cal.date(byAdding: .day, value: -29, to: today)!
+        case .calendarMonth:
+            from = UsageQuery.monthDate(month) ?? today
+            end = min(now, cal.date(byAdding: .month, value: 1, to: from)!)
+        case .custom:
+            from = cal.startOfDay(for: customFrom)
+            let last = cal.startOfDay(for: customTo)
+            end = min(now, cal.date(byAdding: .day, value: 1, to: last)!)
+            if (cal.dateComponents([.day], from: from, to: last).day ?? 0) <= 1 { granularity = .hour }
+        }
+        let currentFilter = filter
+        if reportFilter != currentFilter {
+            report = nil
+            reportFailed = false
+        }
+        reportFilter = currentFilter
+        let id = UUID()
+        reportRequest = id
+        engine.range(family: family, from: from, to: end, granularity: granularity, includeMonthSummaries: range == .calendarMonth) { result in
+            guard reportRequest == id else { return }
+            report = result
+            reportFailed = result == nil
+        }
+    }
+
+    private func loadActivity() {
+        let id = UUID()
+        let selectedFamily = family
+        activityRequest = id
+        engine.recentActivity(family: family) { result in
+            guard activityRequest == id else { return }
+            activityFamily = selectedFamily
+            activity = result
+        }
+    }
+
+    private static func dateFormat(_ format: String) -> DateFormatter {
+        let f = DateFormatter()
+        f.dateFormat = format
+        return f
+    }
+    private static let shortDay = dateFormat("M/d")
+    private static let dayHour = dateFormat("M/d HH:mm")
+    private static let hourTick = dateFormat("H时")
 }
 
 extension UsageQuery {

@@ -28,6 +28,9 @@ public partial class App : Application
     public EngineWorker Engine => _engine;
     public TokPulsePaths Paths => _paths;
     internal UpdateController Updates { get; private set; } = null!;
+    private Dictionary<ProviderFamily, ClientQuotaReading> _clientQuotas = new();
+    private HashSet<ProviderFamily> _checkingClientQuotas = new();
+    internal event Action<ProviderFamily>? ClientQuotaChanged;
 
     public App()
     {
@@ -57,6 +60,7 @@ public partial class App : Application
         _engine = new EngineWorker(_paths, File.Exists(helper) ? helper : null, Settings);
         Snapshot = EngineWorker.LoadCached(_paths);          // panel can open instantly with the last known state
         _engine.SnapshotChanged += s => _ui.TryEnqueue(() => OnSnapshot(s));
+        _engine.ClientQuotasChanged += (readings, checking) => RunOnUI(() => OnClientQuotas(readings, checking));
         _engine.Alerts += alerts => _ui.TryEnqueue(() => ShowAlerts(alerts));
         try { AppNotificationManager.Default.Register(); _notificationsReady = true; } catch { /* notifications unavailable: colour still changes */ }
 
@@ -76,8 +80,8 @@ public partial class App : Application
             if (e.Mode == PowerModes.Suspend) _engine.Pause();
             else if (e.Mode == PowerModes.Resume) _engine.Resume();
         };
-        NetworkChange.NetworkAvailabilityChanged += (_, e) => _engine.Online = e.IsAvailable;
-        _engine.Online = NetworkInterface.GetIsNetworkAvailable();
+        NetworkChange.NetworkAvailabilityChanged += (_, e) => _engine.NetworkChanged(e.IsAvailable);
+        _engine.NetworkChanged(NetworkInterface.GetIsNetworkAvailable());
         _engine.Start();
         Updates = new UpdateController(_ui);
         Updates.Start();
@@ -152,6 +156,19 @@ public partial class App : Application
         _lastManual = DateTimeOffset.UtcNow;
         IsRefreshing = true; RefreshStateChanged?.Invoke();
         _engine.ManualRefresh(() => _ui.TryEnqueue(() => { IsRefreshing = false; RefreshStateChanged?.Invoke(); }));
+    }
+
+    internal ClientQuotaReading? ClientQuota(ProviderFamily family) => _clientQuotas.GetValueOrDefault(family);
+    internal bool IsCheckingClientQuota(ProviderFamily family) => _checkingClientQuotas.Contains(family);
+
+    private void OnClientQuotas(Dictionary<ProviderFamily, ClientQuotaReading> readings, HashSet<ProviderFamily> checking)
+    {
+        var changed = _clientQuotas.Keys.Concat(readings.Keys).Concat(_checkingClientQuotas).Concat(checking)
+            .Distinct().Where(f => ClientQuota(f) != readings.GetValueOrDefault(f) ||
+                                  IsCheckingClientQuota(f) != checking.Contains(f)).ToArray();
+        _clientQuotas = readings;
+        _checkingClientQuotas = checking;
+        foreach (var family in changed) ClientQuotaChanged?.Invoke(family);
     }
 
     public void ApplySettings()

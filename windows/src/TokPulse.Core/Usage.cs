@@ -27,6 +27,8 @@ public sealed class UsageStore : IDisposable
 {
     private readonly SqliteConnection _db;
     private readonly object _lock = new();
+    private static readonly Dictionary<string, ProviderFamily> FamiliesByKey =
+        Enum.GetValues<ProviderFamily>().ToDictionary(family => family.StorageKey(), StringComparer.Ordinal);
     public const int SchemaVersion = 2;
 
     public UsageStore(string? path)
@@ -109,8 +111,6 @@ public sealed class UsageStore : IDisposable
         }
     }
 
-    private static string Fam(ProviderFamily f) => f == ProviderFamily.Claude ? "claude" : "codex";
-
     public FileRecord? GetFile(string path)
     {
         lock (_lock)
@@ -120,7 +120,8 @@ public sealed class UsageStore : IDisposable
             c.Parameters.AddWithValue("$p", path);
             using var r = c.ExecuteReader();
             if (!r.Read()) return null;
-            return new FileRecord(path, r.GetString(0) == "claude" ? ProviderFamily.Claude : ProviderFamily.Codex,
+            if (!FamiliesByKey.TryGetValue(r.GetString(0), out var family)) return null;
+            return new FileRecord(path, family,
                                   r.GetInt64(1), r.GetInt64(2), r.GetInt64(3), r.IsDBNull(4) ? null : r.GetString(4));
         }
     }
@@ -170,7 +171,7 @@ public sealed class UsageStore : IDisposable
                     ON CONFLICT(hour,family,model,long) DO UPDATE SET input=input+excluded.input, output=output+excluded.output,
                       cw5m=cw5m+excluded.cw5m, cw1h=cw1h+excluded.cw1h, cr=cr+excluded.cr, reasoning=reasoning+excluded.reasoning,
                       requests=requests+excluded.requests
-                    """, ("$hr", hour), ("$f", Fam(e.Family)), ("$m", e.Model), ("$l", e.LongContext ? 1 : 0), ("$a", t.Input), ("$b", t.Output),
+                    """, ("$hr", hour), ("$f", e.Family.StorageKey()), ("$m", e.Model), ("$l", e.LongContext ? 1 : 0), ("$a", t.Input), ("$b", t.Output),
                     ("$c", t.CacheWrite5m), ("$d", t.CacheWrite1h), ("$e", t.CacheRead), ("$g", t.Reasoning), ("$q", t.Requests));
                 up.ExecuteNonQuery();
                 accepted++;
@@ -178,7 +179,7 @@ public sealed class UsageStore : IDisposable
             if (file is not null)
             {
                 using var f = Cmd(tx, "INSERT OR REPLACE INTO files(path,family,size,offset,inode,state) VALUES($p,$f,$s,$o,$i,$st)",
-                    ("$p", file.Path), ("$f", Fam(file.Family)), ("$s", file.Size), ("$o", file.Offset), ("$i", file.Identity), ("$st", (object?)file.State ?? DBNull.Value));
+                    ("$p", file.Path), ("$f", file.Family.StorageKey()), ("$s", file.Size), ("$o", file.Offset), ("$i", file.Identity), ("$st", (object?)file.State ?? DBNull.Value));
                 f.ExecuteNonQuery();
             }
             tx.Commit();
@@ -193,13 +194,14 @@ public sealed class UsageStore : IDisposable
         return c;
     }
 
-    public List<UsageRow> Rows(ProviderFamily family, DateTimeOffset from, DateTimeOffset to)
+    public List<UsageRow> Rows(ProviderFamily? family, DateTimeOffset from, DateTimeOffset to)
     {
         lock (_lock)
         {
             using var c = _db.CreateCommand();
-            c.CommandText = "SELECT hour,model,long,input,output,cw5m,cw1h,cr,reasoning,requests FROM usage WHERE family=$f AND hour>=$a AND hour<$b ORDER BY hour";
-            c.Parameters.AddWithValue("$f", Fam(family));
+            var familyFilter = family.HasValue ? " AND family=$f" : "";
+            c.CommandText = "SELECT hour,model,long,input,output,cw5m,cw1h,cr,reasoning,requests FROM usage WHERE hour>=$a AND hour<$b" + familyFilter + " ORDER BY hour";
+            if (family is { } provider) c.Parameters.AddWithValue("$f", provider.StorageKey());
             c.Parameters.AddWithValue("$a", Math.Max(0, from.ToUnixTimeSeconds() / 3600 * 3600));
             c.Parameters.AddWithValue("$b", to.ToUnixTimeSeconds());
             using var r = c.ExecuteReader();
@@ -342,17 +344,8 @@ public static class CodexLineParser
 
     public static CodexRateLimitObservation? RateLimits(JsonObject rl, DateTimeOffset ts)
     {
-        var windows = new List<QuotaWindow>();
-        foreach (var key in new[] { "primary", "secondary" })
-        {
-            var w = rl.Obj(key);
-            if ((w.Num("used_percent") ?? w.Num("usedPercent")) is not { } used) continue;
-            var minutes = (w.Num("window_minutes") ?? w.Num("windowDurationMins")) is { } m ? (int?)m : null;
-            var reset = DateParse.Flexible(w!["resets_at"] ?? w["resetsAt"]);
-            if (reset is null && w.Num("resets_in_seconds") is { } secs) reset = ts.AddSeconds(secs);
-            windows.Add(new QuotaWindow { Id = key, Label = QuotaLabels.ForMinutes(minutes), UsedPercent = used, ResetsAt = reset,
-                                          WindowMinutes = minutes, ObservedAt = ts, Source = QuotaDataSource.CodexSessionLog });
-        }
+        var id = rl.Str("limit_id") ?? rl.Str("limitId") ?? "codex";
+        var windows = CodexAppServer.QuotaWindows(rl, id, QuotaDataSource.CodexSessionLog, ts);
         return windows.Count == 0 ? null : new CodexRateLimitObservation(ts, windows, rl.Str("plan_type"));
     }
 }
@@ -522,15 +515,17 @@ public sealed class UsageQuery
         return fast ? n + " (fast)" : n;
     }
 
-    private DateTimeOffset LocalMidnight(DateTimeOffset now)
-    {
-        var local = TimeZoneInfo.ConvertTime(now, _tz);
-        var mid = new DateTime(local.Year, local.Month, local.Day, 0, 0, 0, DateTimeKind.Unspecified);
-        return new DateTimeOffset(mid, _tz.GetUtcOffset(mid));
-    }
+    private DateTimeOffset LocalDay(DateTime date) => new(date.Date, _tz.GetUtcOffset(date.Date));
+    private DateTimeOffset LocalMidnight(DateTimeOffset now) => LocalDay(TimeZoneInfo.ConvertTime(now, _tz).Date);
 
     private string Day(long hour) => TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeSeconds(hour), _tz).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     public string MonthOf(DateTimeOffset d) => TimeZoneInfo.ConvertTime(d, _tz).ToString("yyyy-MM", CultureInfo.InvariantCulture);
+
+    public long TodayTokens(DateTimeOffset now)
+    {
+        var start = LocalMidnight(now);
+        return _store.Rows(null, start, now.AddHours(1)).Where(row => row.Hour >= start.ToUnixTimeSeconds()).Sum(row => row.Tokens.Total);
+    }
 
     public UsageSummary Summary(ProviderFamily family, DateTimeOffset now)
     {
@@ -591,44 +586,60 @@ public sealed class UsageQuery
     }
 
     /// Arbitrary range bucketed by local hour or day; every bucket present (zero-filled). Caps: 96 hours / 400 days.
-    public RangeReport Range(ProviderFamily family, DateTimeOffset from, DateTimeOffset to, UsageGranularity g)
+    public RangeReport Range(ProviderFamily? family, DateTimeOffset from, DateTimeOffset to, UsageGranularity g)
     {
-        var lf = TimeZoneInfo.ConvertTime(from, _tz).DateTime;
-        var startLocal = g == UsageGranularity.Day ? lf.Date : new DateTime(lf.Year, lf.Month, lf.Day, lf.Hour, 0, 0);
-        var start = new DateTimeOffset(startLocal, _tz.GetUtcOffset(startLocal));
+        DateTimeOffset BucketStart(DateTimeOffset date)
+        {
+            var local = TimeZoneInfo.ConvertTime(date, _tz);
+            return g == UsageGranularity.Day ? LocalDay(local.Date) : local.AddTicks(-(local.Ticks % TimeSpan.TicksPerHour));
+        }
+
+        var start = BucketStart(from);
         var end = to > start ? to : start.AddSeconds(1);
-        string Key(DateTimeOffset d) { var l = TimeZoneInfo.ConvertTime(d, _tz); return g == UsageGranularity.Day ? l.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : l.ToString("yyyy-MM-dd'T'HH", CultureInfo.InvariantCulture); }
-        var agg = new Dictionary<string, (TokenCounts t, double c)>();
+        var cap = g == UsageGranularity.Day ? LocalDay(start.Date.AddDays(400)) : start.AddHours(96);
+        if (end > cap) end = cap;
+        var dateFormat = g == UsageGranularity.Day ? "yyyy-MM-dd" : "yyyy-MM-dd'T'HH";
+        // DateTimeOffset compares instants, so the two occurrences of a repeated hour stay separate.
+        var agg = new Dictionary<DateTimeOffset, (TokenCounts t, double c)>();
         var byModel = new Dictionary<string, (TokenCounts t, double c)>();
+        var unpriced = new SortedSet<string>(StringComparer.Ordinal);
         var tokens = new TokenCounts();
         foreach (var r in _store.Rows(family, start, end))
         {
             var d = DateTimeOffset.FromUnixTimeSeconds(r.Hour);
             if (d < start || d >= end) continue;
-            var c = Cost(r) ?? 0; var k = Key(d);
+            var price = Cost(r);
+            var c = price ?? 0;
+            var k = BucketStart(d);
             var p = agg.TryGetValue(k, out var x) ? x : (new TokenCounts(), 0.0); agg[k] = (p.Item1 + r.Tokens, p.Item2 + c);
             var mk = DisplayModel(r.Model);
+            if (price is null) unpriced.Add(mk);
             var pm = byModel.TryGetValue(mk, out var y) ? y : (new TokenCounts(), 0.0); byModel[mk] = (pm.Item1 + r.Tokens, pm.Item2 + c);
             tokens += r.Tokens;
         }
         var buckets = new List<UsageBucket>();
-        var cap = g == UsageGranularity.Day ? 400 : 96;
-        for (var tl = startLocal; buckets.Count < cap; tl = g == UsageGranularity.Day ? tl.AddDays(1) : tl.AddHours(1))
+        for (var t = start; t < end; t = g == UsageGranularity.Day ? LocalDay(t.Date.AddDays(1)) : TimeZoneInfo.ConvertTime(t.AddHours(1), _tz))
         {
-            var t = new DateTimeOffset(tl, _tz.GetUtcOffset(tl));
-            if (t >= end) break;
-            var k = Key(t);
-            var v = agg.TryGetValue(k, out var z) ? z : (new TokenCounts(), 0.0);
-            buckets.Add(new UsageBucket(k, t, v.Item1, v.Item2));
+            var v = agg.TryGetValue(t, out var z) ? z : (new TokenCounts(), 0.0);
+            buckets.Add(new UsageBucket(t.ToString(dateFormat, CultureInfo.InvariantCulture), t, v.Item1, v.Item2));
         }
         var total = buckets.Sum(b => b.CostUSD);
         var active = buckets.Count(b => b.Tokens.Total > 0);
         var peak = buckets.OrderByDescending(b => b.CostUSD).FirstOrDefault();
         return new RangeReport(family, start, end, g, buckets, total, tokens, active, total / Math.Max(1, active), peak is { CostUSD: > 0 } ? peak : null,
-                               byModel.Select(kv => new ModelUsage(kv.Key, kv.Value.t, kv.Value.c)).OrderByDescending(m => m.CostUSD).ToList());
+                               byModel.Select(kv => new ModelUsage(kv.Key, kv.Value.t, kv.Value.c)).OrderByDescending(m => m.CostUSD).ToList(), unpriced.ToList());
     }
 
-    public List<MonthSummary> MonthSummaries(ProviderFamily family, DateTimeOffset now, int months = 12)
+    /// The current Monday-based week and the preceding 12 weeks, through today.
+    public List<UsageBucket> RecentActivity(ProviderFamily? family, DateTimeOffset now)
+    {
+        var today = LocalMidnight(now);
+        var daysSinceMonday = ((int)today.DayOfWeek + 6) % 7;
+        var start = LocalDay(today.Date.AddDays(-84 - daysSinceMonday));
+        return Range(family, start, now > today ? now : today.AddSeconds(1), UsageGranularity.Day).Buckets;
+    }
+
+    public List<MonthSummary> MonthSummaries(ProviderFamily? family, DateTimeOffset now, int months = 12)
     {
         var local = TimeZoneInfo.ConvertTime(now, _tz);
         var fromLocal = new DateTime(local.Year, local.Month, 1).AddMonths(-(months - 1));

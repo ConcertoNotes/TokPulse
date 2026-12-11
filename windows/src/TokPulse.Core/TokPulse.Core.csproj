@@ -10,8 +10,11 @@
   <ItemGroup>
     <!-- Single source of truth shared with macOS. -->
     <EmbeddedResource Include="..\..\..\protocol\pricing.json" LogicalName="pricing.json" />
+    <EmbeddedResource Include="..\..\..\macos\Sources\TokPulseCore\Resources\dsh-history.mjs" LogicalName="dsh-history.mjs" />
+    <EmbeddedResource Include="..\..\..\macos\Sources\TokPulseCore\Resources\client-quota.mjs" LogicalName="client-quota.mjs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
+    <InternalsVisibleTo Include="TokPulse.Core.Tests" />
   </ItemGroup>
 </Project>

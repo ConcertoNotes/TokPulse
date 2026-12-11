@@ -91,13 +91,14 @@ struct QuotaSection: View {
                     Spacer()
                 }
             }
-            AccountCard(account: selected)
+            AccountCard(account: selected, cachedOnlineQuota: family.family == .codex && engine.snapshot?.codexQuotaStatus == .unavailable)
         }
     }
 }
 
 struct AccountCard: View {
     let account: AccountQuota
+    var cachedOnlineQuota = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -127,7 +128,8 @@ struct AccountCard: View {
                     VStack(spacing: 7) {
                         ForEach(Array(account.windows.enumerated()), id: \.element.id) { index, window in
                             if index > 0 { CardDivider() }
-                            QuotaBar(window: window, now: ctx.date)
+                            QuotaBar(window: window, now: ctx.date,
+                                     cached: cachedOnlineQuota && window.source == .codexAppServer)
                         }
                     }
                 }
@@ -151,30 +153,34 @@ struct AccountCard: View {
 struct QuotaBar: View {
     let window: QuotaWindow
     let now: Date
+    var cached = false
 
     var body: some View {
         let awaiting = window.isAwaitingUpdate(now: now)
         let remaining = window.remainingPercent
         // Older than `freshFor` (30 min for 5 h, 3 h for weekly): still shown, but grey with its age.
-        let stale = window.isStale(now: now)
+        let stale = cached || window.isStale(now: now)
         let level: HealthLevel = awaiting || stale ? .unknown : .forRemaining(remaining)
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline) {
                 Text(window.label).font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(2)
                 Spacer()
                 if awaiting {
                     Text("等待更新").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                 } else {
                     Text("剩余 ").font(.system(size: 11)).foregroundStyle(.secondary)
-                    + Text("\(Int(remaining.rounded()))%").font(.system(size: 13, weight: .bold, design: .rounded))
+                    + Text(Fmt.quotaPercent(remaining)).font(.system(size: 13, weight: .bold, design: .rounded))
                         .foregroundStyle(stale ? Color.secondary : Theme.color(level))
                 }
             }
             GeometryReader { g in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.07))
-                    Capsule().fill(Theme.color(level))
-                        .frame(width: max(5, g.size.width * (awaiting ? 0 : remaining / 100)))
+                    if !awaiting && remaining > 0 {
+                        Capsule().fill(Theme.color(level))
+                            .frame(width: g.size.width * remaining / 100)
+                    }
                 }
             }
             .frame(height: 6)
@@ -185,7 +191,7 @@ struct QuotaBar: View {
                     Text(window.source == .claudeDesktopLocalHistory ? "Desktop 不记录重置时间" : "重置时间未知")
                 }
                 Spacer()
-                Text(stale ? "\(Fmt.relative(window.observedAt, now: now))读数 · 已用 \(Int(window.usedPercent.rounded()))%" : "已用 \(Int(window.usedPercent.rounded()))%")
+                if !awaiting { Text("已用 \(Fmt.quotaPercent(window.usedPercent))") }
             }
             .font(.system(size: 9.5)).foregroundStyle(.secondary)
             QuotaTrend(window: window, now: now)

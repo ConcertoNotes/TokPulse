@@ -16,7 +16,7 @@ public sealed class AppSettings
     public double? PetY { get; set; }
     public bool PetHidden { get; set; }
     public bool HideInFullscreen { get; set; } = true;
-    /// Background refresh for Codex app-server + local file checks; 0 = manual only.
+    /// Background refresh for active quota queries and local file checks; 0 = manual only.
     public int RefreshIntervalMinutes { get; set; } = 5;
     public bool LowQuotaNotifications { get; set; } = true;
     public string? LastOfferedUpdateVersion { get; set; }
@@ -41,8 +41,10 @@ public sealed class EngineWorker : IDisposable
     public TokPulsePaths Paths { get; }
     public string? HelperPath { get; }
     public AppSettings Settings { get; set; }
-    public bool Online { get; set; } = true;
+    private volatile bool _online = true;
+    public bool Online => _online;
     public event Action<MonitorSnapshot>? SnapshotChanged;
+    public event Action<Dictionary<ProviderFamily, ClientQuotaReading>, HashSet<ProviderFamily>>? ClientQuotasChanged;
     public event Action<List<QuotaAlert>>? Alerts;
     private DateTimeOffset? _lastDesktopSeeded;
     private Dictionary<string, string>? _alertState;
@@ -53,18 +55,32 @@ public sealed class EngineWorker : IDisposable
     private readonly Thread _thread;
     private UsageStore? _store;
     private UsageIngestor? _ingestor;
+    private ClientUsageIngestor? _clientUsage;
     private readonly List<FileSystemWatcher> _watchers = new();
+    private readonly HashSet<string> _watchedDirectories = new(StringComparer.OrdinalIgnoreCase);
+    private readonly CancellationTokenSource _clientScanStop = new();
+    private Task? _clientScan;
+    private bool _clientScanRunning, _clientScanPending, _clientHistoryChanged;
+    private bool _clientScanFinished;
+    private DateTimeOffset? _lastClientScan;
+    private readonly List<Action> _clientScanCompletions = new();
     private Timer? _heartbeat;
     private bool _paused;
     private List<(ClaudeAuthResult Result, string Dir)> _claude = new();
+    private static readonly ProviderFamily[] PolledFamilies =
+        [ProviderFamily.Codex, ProviderFamily.Kimi, ProviderFamily.Gemini, ProviderFamily.Copilot, ProviderFamily.Antigravity];
+    private readonly Dictionary<ProviderFamily, ClientQuotaPoll> _quotaPolls = new();
+    private readonly TaskFactory _quotaTasks = new(new ConcurrentExclusiveSchedulerPair(TaskScheduler.Default, 2).ConcurrentScheduler);
+    private Timer? _quotaTimer;
+    private DateTimeOffset? _quotaRecoveredAt, _codexLogSince;
+    private DateTime? _codexAuthStamp;
+    private bool _codexPollRestartNeeded;
     private CodexAccount? _codexAccount;
-    private List<QuotaWindow> _codexLive = new();
-    private DateTimeOffset? _codexLiveAt, _codexBackoffUntil, _lastAuthRun;
-    private int _codexFailures;
+    private DateTimeOffset? _lastAuthRun;
     private readonly HashSet<string> _pendingChanged = new();
     private bool _ingestScheduled, _authScheduled, _recomputeScheduled;
     private readonly Dictionary<string, DateTime> _stamps = new();
-    private string? _claudeExe, _codexExe;
+    private string? _claudeExe;
     private bool _initialScanDone;
     /// Only the app (Start) applies the default-on status line policy — not the CLI or tests calling Bootstrap.
     private volatile bool _autoInstallStatusLine;
@@ -78,14 +94,18 @@ public sealed class EngineWorker : IDisposable
     }
 
     private void Loop() { foreach (var a in _queue.GetConsumingEnumerable()) { try { a(); } catch { /* keep the worker alive */ } } }
-    private void Post(Action a) { if (!_queue.IsAddingCompleted) _queue.Add(a); }
+    private void Post(Action a)
+    {
+        try { if (!_queue.IsAddingCompleted) _queue.Add(a); }
+        catch (InvalidOperationException) when (_queue.IsAddingCompleted) { }
+    }
     private void PostAfter(TimeSpan d, Action a) => _ = Task.Delay(d).ContinueWith(_ => Post(a));
 
     public void Start()
     {
         _autoInstallStatusLine = true;
         _thread.Start();
-        Post(() => { Bootstrap(); StartWatching(); StartTimer(); });
+        Post(() => { Bootstrap(); StartWatching(); StartTimer(); PollQuotas(); });
     }
 
     /// Synchronous setup + first snapshot (CLI and tests can call this directly, without Start()).
@@ -93,51 +113,108 @@ public sealed class EngineWorker : IDisposable
     {
         Paths.EnsureDirectories();
         _claudeExe = ProcessRunner.Locate("claude", Paths.Home);
-        _codexExe = ProcessRunner.Locate("codex", Paths.Home);
         _store = new UsageStore(dbPath ?? Paths.DatabaseFile);
         _ingestor = new UsageIngestor(_store, _pricing);
+        _clientUsage = new ClientUsageIngestor(_store, _pricing, Paths.Home);
         DetectAuth(true);
         Recompute();
         _ingestor.Scan(Roots());
+        if (_autoInstallStatusLine) ScanClientUsage();
+        else _clientUsage.Scan();
         _initialScanDone = true;
-        if (Settings.CodexLiveQuery) RefreshCodexLive(false);
+        if (!_autoInstallStatusLine && Settings.CodexLiveQuery && QuotaInterval > TimeSpan.Zero)
+        {
+            var (reading, account) = ReadCodexQuota(Paths.Home, CodexHome);
+            _quotaPolls[ProviderFamily.Codex] = new ClientQuotaPoll();
+            _quotaPolls[ProviderFamily.Codex].Finish(reading);
+            _codexAccount = account;
+        }
         return Recompute();
     }
 
     private TimeSpan HeartbeatPeriod => TimeSpan.FromMinutes(Settings.RefreshIntervalMinutes <= 0 ? 15 : Settings.RefreshIntervalMinutes);
-    private TimeSpan LiveTtl => Settings.RefreshIntervalMinutes <= 0 ? TimeSpan.MaxValue : TimeSpan.FromMinutes(Settings.RefreshIntervalMinutes);
+    private TimeSpan QuotaInterval => TimeSpan.FromMinutes(Settings.RefreshIntervalMinutes);
 
     private void StartTimer()
     {
         _heartbeat?.Dispose();
         _timerMinutes = Settings.RefreshIntervalMinutes;
-        _heartbeat = new Timer(_ => Post(Heartbeat), null, HeartbeatPeriod, HeartbeatPeriod);
+        _heartbeat = new Timer(_ => Post(Heartbeat), null, _paused ? Timeout.InfiniteTimeSpan : HeartbeatPeriod, HeartbeatPeriod);
     }
 
     /// Call after Settings changed (re-arms the heartbeat when the interval changed).
-    public void SettingsChanged() => Post(() => { if (_heartbeat is not null && _timerMinutes != Settings.RefreshIntervalMinutes) StartTimer(); ScheduleRecompute(); });
+    public void SettingsChanged() => Post(() =>
+    {
+        if (_heartbeat is not null && _timerMinutes != Settings.RefreshIntervalMinutes) StartTimer();
+        if (!Settings.CodexLiveQuery)
+        {
+            if (_quotaPolls.TryGetValue(ProviderFamily.Codex, out var poll)) poll.ClearReading();
+            _codexAccount = null;
+            PublishQuotas();
+        }
+        PollQuotas();
+        ScheduleRecompute();
+    });
 
-    public void Range(ProviderFamily f, DateTimeOffset from, DateTimeOffset to, UsageGranularity g, Action<RangeReport?> done) => Post(() =>
-        done(_store is null ? null : new UsageQuery(_store, _pricing).Range(f, from, to, g)));
+    public void Range(ProviderFamily? f, DateTimeOffset from, DateTimeOffset to, UsageGranularity g, Action<RangeReport?> done,
+                      bool includeMonthSummaries = false) => Post(() =>
+    {
+        if (_store is null) { done(null); return; }
+        var query = new UsageQuery(_store, _pricing);
+        var report = query.Range(f, from, to, g);
+        if (includeMonthSummaries) report = report with { RecentMonths = query.MonthSummaries(f, DateTimeOffset.UtcNow) };
+        done(report);
+    });
 
-    public void Pause() => Post(() => { _paused = true; _heartbeat?.Change(Timeout.Infinite, Timeout.Infinite); });
+    public void RecentActivity(ProviderFamily? family, Action<List<UsageBucket>> done) => Post(() =>
+        done(_store is null ? new() : new UsageQuery(_store, _pricing).RecentActivity(family, DateTimeOffset.UtcNow)));
+
+    public void Pause() => Post(() => {
+        _paused = true;
+        _heartbeat?.Change(Timeout.Infinite, Timeout.Infinite);
+        ArmQuotaTimer();
+    });
     public void Resume() => Post(() =>
     {
-        if (!_paused) return;
-        _paused = false;
-        _heartbeat?.Change(HeartbeatPeriod, HeartbeatPeriod);
-        PostAfter(TimeSpan.FromSeconds(3), () => { DetectAuth(true); _ingestor?.Scan(Roots()); RefreshCodexLive(false); Recompute(); });
+        PostAfter(TimeSpan.FromSeconds(3), () =>
+        {
+            if (!_paused) return;
+            _paused = false;
+            _heartbeat?.Change(HeartbeatPeriod, HeartbeatPeriod);
+            DetectAuth(true);
+            _ingestor?.Scan(Roots());
+            ScanClientUsage();
+            _quotaRecoveredAt = DateTimeOffset.UtcNow;
+            PollQuotas();
+            Recompute();
+        });
+    });
+
+    public void NetworkChanged(bool online) => Post(() =>
+    {
+        if (Online == online) return;
+        _online = online;
+        if (online) _quotaRecoveredAt = DateTimeOffset.UtcNow;
+        PollQuotas();
     });
 
     public void PanelWillOpen() => Post(() =>
     {
         CheckPolledFiles();
-        if (_codexLiveAt is { } at && DateTimeOffset.UtcNow - at < (LiveTtl < TimeSpan.FromMinutes(5) ? LiveTtl : TimeSpan.FromMinutes(5))) return;
-        if (Settings.RefreshIntervalMinutes <= 0) { Recompute(); return; }   // manual: only the refresh button queries
-        RefreshCodexLive(false); Recompute();
+        if (_lastClientScan is null || DateTimeOffset.UtcNow - _lastClientScan.Value >= TimeSpan.FromSeconds(30)) ScanClientUsage();
+        PollQuotas();
+        Recompute();
     });
     public void PanelDidClose() => Post(() => _store?.ShrinkMemory());
-    public void ManualRefresh(Action done) => Post(() => { DetectAuth(true); _ingestor?.Scan(Roots()); RefreshCodexLive(true); Recompute(); done(); });
+    public void ManualRefresh(Action done) => Post(() =>
+    {
+        DetectAuth(true);
+        _ingestor?.Scan(Roots());
+        PollQuotas(manual: true);
+        Recompute();
+        ScanClientUsage(done);
+    });
+    public void RefreshClientQuota(ProviderFamily family) => Post(() => PollQuotas(manual: true, family: family));
     public void ScheduleRecompute() => Post(() =>
     {
         if (_recomputeScheduled) return;
@@ -155,6 +232,19 @@ public sealed class EngineWorker : IDisposable
 
     public void ConfigDirs(Action<List<string>> done) => Post(() => done(Dirs()));
 
+    public void ImportCursor(string file, Action<string> done) => Post(() =>
+    {
+        if (_clientUsage is null) { done("暂时无法读取本地用量数据库"); return; }
+        try
+        {
+            int added = _clientUsage.ImportCursor(file);
+            if (added > 0) Recompute();
+            done(added > 0 ? $"已导入 {added} 条 Cursor 记录" : "这些记录已导入");
+        }
+        catch (FormatException error) { done(error.Message); }
+        catch { done("导入失败，无法保存 Cursor 用量"); }
+    });
+
     private List<string> Dirs() => _claude.Count == 0 ? new() { Paths.DefaultClaudeConfigDir } : _claude.Select(c => c.Dir).ToList();
 
     private string CodexHome => Environment.GetEnvironmentVariable("CODEX_HOME") is { Length: > 0 } h ? h : Paths.DefaultCodexHome;
@@ -164,33 +254,74 @@ public sealed class EngineWorker : IDisposable
     {
         if (_paused) return;
         CheckPolledFiles();
-        if (Settings.CodexLiveQuery && Settings.RefreshIntervalMinutes > 0) RefreshCodexLive(false);
+        ScanClientUsage();
+        DetectAuth(false);
         Recompute();
     }
 
     private void StartWatching()
     {
-        foreach (var dir in Dirs().Append(CodexHome).Append(Paths.StatusLineDir).Distinct())
+        foreach (var dir in Dirs().Append(CodexHome).Append(Paths.StatusLineDir).Concat(_clientUsage?.WatchDirectories ?? []))
         {
-            if (!Directory.Exists(dir)) continue;
+            if (!Directory.Exists(dir) || _watchedDirectories.Contains(dir)) continue;
             try
             {
                 var w = new FileSystemWatcher(dir) { IncludeSubdirectories = true, InternalBufferSize = 64 * 1024,
                                                      NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size };
                 w.Changed += (_, e) => OnFs(e.FullPath); w.Created += (_, e) => OnFs(e.FullPath); w.Renamed += (_, e) => OnFs(e.FullPath);
-                w.Error += (_, _) => Post(() => { _ingestor?.Scan(Roots()); Recompute(); });   // buffer overflow → one rescan
+                w.Error += (_, _) => Post(() => { _ingestor?.Scan(Roots()); ScanClientUsage(); Recompute(); });
                 w.EnableRaisingEvents = true;
                 _watchers.Add(w);
+                _watchedDirectories.Add(dir);
             }
             catch { }
         }
     }
 
+    private void ScanClientUsage(Action? completion = null)
+    {
+        if (_clientUsage is not { } source || _clientScanStop.IsCancellationRequested) { completion?.Invoke(); return; }
+        if (completion is not null) _clientScanCompletions.Add(completion);
+        if (_clientScanRunning) { _clientScanPending = true; return; }
+        _clientScanRunning = true;
+        _lastClientScan = DateTimeOffset.UtcNow;
+        var stop = _clientScanStop.Token;
+        _clientScan = Task.Run(() =>
+        {
+            var added = 0;
+            try { added = source.Scan(stop); }
+            finally
+            {
+                if (!stop.IsCancellationRequested) Post(() =>
+                {
+                    _clientScanRunning = false;
+                    StartWatching();
+                    var first = !_clientScanFinished;
+                    _clientScanFinished = true;
+                    if (added > 0 || first) Recompute();
+                    if (_clientScanPending)
+                    {
+                        _clientScanPending = false;
+                        ScanClientUsage();
+                    }
+                    else
+                    {
+                        var complete = _clientScanCompletions.ToArray();
+                        _clientScanCompletions.Clear();
+                        foreach (var callback in complete) callback();
+                    }
+                });
+            }
+        });
+    }
+
     private void OnFs(string path) => Post(() =>
     {
-        if (path.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase))
+        bool clientFile = _clientUsage?.ChangedHistory(path) == true;
+        if (clientFile || path.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase))
         {
-            _pendingChanged.Add(path);
+            if (clientFile) _clientHistoryChanged = true;
+            else _pendingChanged.Add(path);
             if (!_ingestScheduled)
             {
                 _ingestScheduled = true;
@@ -198,7 +329,9 @@ public sealed class EngineWorker : IDisposable
                 {
                     _ingestScheduled = false;
                     var changed = _pendingChanged.ToList(); _pendingChanged.Clear();
-                    _ingestor?.IngestChanged(changed, Roots()); Recompute();
+                    _ingestor?.IngestChanged(changed, Roots());
+                    if (_clientHistoryChanged) { _clientHistoryChanged = false; ScanClientUsage(); }
+                    Recompute();
                 });
             }
             return;
@@ -270,22 +403,123 @@ public sealed class EngineWorker : IDisposable
         ScheduleRecompute();
     }
 
-    private void RefreshCodexLive(bool force)
+    private void PollQuotas(bool manual = false, ProviderFamily? family = null)
     {
-        var inputs = CodexAuthInputs.Collect(CodexHome);
-        if (!Settings.CodexLiveQuery || !inputs.MayBeChatGPT || _codexExe is null) { _codexAccount = null; _codexLive = new(); return; }
-        if (!Online) return;
+        try
+        {
+            if (_paused || !Online) return;
+            var now = DateTimeOffset.UtcNow;
+            bool changed = false;
+            foreach (var source in PolledFamilies)
+            {
+                if ((family is not null && source != family) || (source == ProviderFamily.Codex && !Settings.CodexLiveQuery)) continue;
+                if (!_quotaPolls.TryGetValue(source, out var poll)) _quotaPolls[source] = poll = new ClientQuotaPoll();
+                if (!poll.Begin(now, manual, QuotaInterval, _quotaRecoveredAt)) continue;
+                changed = true;
+                var authStamp = _codexAuthStamp;
+                _ = _quotaTasks.StartNew(() =>
+                {
+                    ClientQuotaReading reading;
+                    CodexAccount? account = null;
+                    try
+                    {
+                        if (source == ProviderFamily.Codex) (reading, account) = ReadCodexQuota(Paths.Home, CodexHome);
+                        else reading = ClientQuotaQuery.Read(source, Paths.Home);
+                    }
+                    catch { reading = new(ClientQuotaStatus.Unavailable); }
+                    Post(() => FinishQuota(source, reading, account, authStamp));
+                });
+            }
+            if (changed) PublishQuotas();
+        }
+        finally { ArmQuotaTimer(); }
+    }
+
+    private void ArmQuotaTimer()
+    {
+        _quotaTimer?.Dispose();
+        _quotaTimer = null;
+        if (_paused || !Online || QuotaInterval <= TimeSpan.Zero) return;
         var now = DateTimeOffset.UtcNow;
-        if (_codexBackoffUntil is { } u && now < u) return;
-        if (!force && _codexLiveAt is { } at && now - at < LiveTtl) return;
-        var r = CodexAppServer.Query(_codexExe, CodexHome, true);
-        if (r is not null) _codexAccount = r.Account;
-        if (r is { RateLimitError: null } && r.Windows.Count > 0) { _codexLive = r.Windows; _codexLiveAt = now; _codexFailures = 0; _codexBackoffUntil = null; }
-        else { _codexFailures++; _codexBackoffUntil = now.AddSeconds(Math.Min(1800, 60 * Math.Pow(2, _codexFailures))); }
+        var next = PolledFamilies.Where(f => f != ProviderFamily.Codex || Settings.CodexLiveQuery)
+            .Select(f => _quotaPolls.TryGetValue(f, out var p) ? p.DueAt(QuotaInterval, _quotaRecoveredAt, now) : now)
+            .Min();
+        if (next is not { } due) return;
+        _quotaTimer = new Timer(_ => Post(() => PollQuotas()), null, due > now ? due - now : TimeSpan.Zero, Timeout.InfiniteTimeSpan);
+    }
+
+    private static (ClientQuotaReading Reading, CodexAccount? Account) ReadCodexQuota(string home, string codexHome)
+    {
+        if (ProcessRunner.Locate("codex", home) is not { } exe) return (new(ClientQuotaStatus.ClientMissing), null);
+        if (CodexAuthResolver.Resolve(CodexAuthInputs.Collect(codexHome)).Item1.Mode.IsApiMode())
+            return (new(ClientQuotaStatus.ApiMode), null);
+        var result = CodexAppServer.Query(exe, codexHome, true);
+        return result is null ? (new(ClientQuotaStatus.Unavailable), null) : (result.QuotaReading, result.Account);
+    }
+
+    private void FinishQuota(ProviderFamily family, ClientQuotaReading reading, CodexAccount? account, DateTime? authStamp)
+    {
+        if (family == ProviderFamily.Codex)
+        {
+            ObserveCodexAuthFile();
+            if (!Settings.CodexLiveQuery || _codexAuthStamp != authStamp || _codexPollRestartNeeded)
+            {
+                _quotaPolls[family].Finish(new(ClientQuotaStatus.Unavailable));
+                _quotaPolls[family].ClearReading();
+                _codexPollRestartNeeded = false;
+                PublishQuotas();
+                PollQuotas();
+                ScheduleRecompute();
+                return;
+            }
+            if (account is not null)
+            {
+                if (_codexAccount is { } previous && !previous.Matches(account))
+                {
+                    _quotaPolls[family].ClearReading();
+                    _codexLogSince = DateTimeOffset.UtcNow;
+                }
+                _codexAccount = account;
+            }
+            else if (reading.Status != ClientQuotaStatus.Unavailable) _codexAccount = null;
+        }
+        _quotaPolls[family].Finish(reading);
+        PublishQuotas();
+        ArmQuotaTimer();
+        ScheduleRecompute();
+    }
+
+    private void PublishQuotas() =>
+        ClientQuotasChanged?.Invoke(_quotaPolls.Where(pair => pair.Value.Reading is not null)
+            .ToDictionary(pair => pair.Key, pair => pair.Value.Reading!),
+            _quotaPolls.Where(pair => pair.Value.IsRunning).Select(pair => pair.Key).ToHashSet());
+
+    private void ObserveCodexAuthFile()
+    {
+        var path = Path.Combine(CodexHome, "auth.json");
+        var stamp = File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
+        var previous = _codexAuthStamp;
+        _codexAuthStamp = stamp;
+        if (previous is null)
+        {
+            if (stamp != DateTime.MinValue) _codexLogSince = new DateTimeOffset(stamp);
+            return;
+        }
+        if (previous == stamp) return;
+        _codexAccount = null;
+        _codexLogSince = stamp != DateTime.MinValue ? new DateTimeOffset(stamp) : DateTimeOffset.UtcNow;
+        if (_quotaPolls.TryGetValue(ProviderFamily.Codex, out var poll))
+        {
+            _codexPollRestartNeeded = poll.IsRunning;
+            poll.ClearReading();
+        }
+        PublishQuotas();
+        PollQuotas();
     }
 
     public MonitorSnapshot Recompute()
     {
+        ObserveCodexAuthFile();
         var now = DateTimeOffset.UtcNow;
         var sessions = StatusLineReader.Records(Paths.StatusLineDir, now);
         var desktop = ClaudeDesktopSnapshot.Read(Paths);
@@ -315,7 +549,9 @@ public sealed class EngineWorker : IDisposable
                                           Usage = query?.Summary(ProviderFamily.Claude, now) ?? new UsageSummary { Family = ProviderFamily.Claude }, DataNotes = claudeNotes };
 
         var recent = CodexAuthResolver.RecentSessions(CodexHome);
-        var (cState, cId) = CodexAuthResolver.Resolve(CodexAuthInputs.Collect(CodexHome, _codexAccount, recent.Providers) with { Now = now });
+        var codexQuota = _quotaPolls.GetValueOrDefault(ProviderFamily.Codex)?.Reading;
+        var currentCodexAccount = _codexAccount ?? (codexQuota?.Status == ClientQuotaStatus.SignInRequired ? new("signedOut", null, null) : null);
+        var (cState, cId) = CodexAuthResolver.Resolve(CodexAuthInputs.Collect(CodexHome, currentCodexAccount, recent.Providers) with { Now = now });
         var codexAuth = new List<AuthState> { cState };
         if (recent.DesktopSeen)
             codexAuth.Add(cState with { Client = ClientKind.CodexDesktop, Notes = cState.Notes.Append($"Codex Desktop 与 Codex CLI 共用 {CodexHome}，认证与额度相同").ToList() });
@@ -323,24 +559,32 @@ public sealed class EngineWorker : IDisposable
         ApiModeInfo? codexApi = null;
         if (cState.Mode is AuthMode.OfficialSubscription or AuthMode.MixedMode)
         {
-            var windows = _codexLive;
-            if (_ingestor?.LatestCodexRateLimits is { } rl)
+            var windows = codexQuota?.Windows.ToList() ?? [];
+            if (_ingestor?.LatestCodexRateLimits is { } rl && rl.ObservedAt >= (_codexLogSince ?? DateTimeOffset.MinValue))
             {
-                windows = QuotaAggregator.MergeWindows(windows, rl.Windows);
-                if (cId?.PlanLabel is null && Redact.PlanLabel(rl.PlanType) is { } pl) cId = (cId ?? new AccountIdentity()) with { PlanLabel = pl };
+                var matching = codexQuota?.Status != ClientQuotaStatus.Available ? rl.Windows :
+                    rl.Windows.Where(log => windows.Any(window => window.Id == log.Id &&
+                        (window.WindowMinutes is null || log.WindowMinutes is null || log.WindowMinutes == window.WindowMinutes)));
+                windows = QuotaAggregator.MergeWindows(windows, matching);
+                if (cId?.PlanLabel is null && Redact.PlanLabel(codexQuota?.Plan ?? rl.PlanType) is { } pl)
+                    cId = (cId ?? new AccountIdentity()) with { PlanLabel = pl };
             }
+            var notes = windows.Count == 0 ? new List<string> { "暂未获取到 Codex 额度数据" } : new List<string>();
+            if (codexQuota is { Status: ClientQuotaStatus.Available, OrdinaryUsageAllowed: false } &&
+                windows.Any(w => !w.IsStale(now) && !w.IsAwaitingUpdate(now)))
+                notes.Add("Codex 当前通报套餐内请求暂不可用。");
             codexAccounts.Add(new AccountQuota
             {
                 Id = $"codex:{Redact.Hash(CodexHome)}", Family = ProviderFamily.Codex, Identity = cId ?? new AccountIdentity(),
                 Clients = recent.DesktopSeen ? new() { ClientKind.CodexCLI, ClientKind.CodexDesktop } : new() { ClientKind.CodexCLI },
                 Windows = windows, UpdatedAt = windows.Count > 0 ? windows.Max(w => w.ObservedAt) : null,
-                Notes = windows.Count == 0 ? new() { "暂未获取到 Codex 额度数据" } : new(),
+                Notes = notes,
             });
         }
         else if (cState.Mode.IsApiMode()) codexApi = new ApiModeInfo(ClientKind.CodexCLI, cState.Mode, cState.Mode.Label(), cState.EndpointHost);
         var codex = new FamilySnapshot { Family = ProviderFamily.Codex, Auth = codexAuth, Accounts = codexAccounts, ApiMode = codexApi,
                                          Usage = query?.Summary(ProviderFamily.Codex, now) ?? new UsageSummary { Family = ProviderFamily.Codex },
-                                         DataNotes = _codexExe is null ? new() { "未找到 codex 命令" } : new() };
+                                         DataNotes = codexQuota?.Status == ClientQuotaStatus.ClientMissing ? new() { "未找到 codex 命令" } : new() };
 
         // History + forecasts; Claude Desktop's own local samples seed the history once per new sample.
         var seed = new List<UsageStore.QuotaSample>();
@@ -353,11 +597,16 @@ public sealed class EngineWorker : IDisposable
         codexAccounts = QuotaForecaster.Enrich(codexAccounts, _store, null, now);
         claude = claude with { Accounts = claudeAccounts };
         codex = codex with { Accounts = codexAccounts };
+        var reliableCodex = codexQuota?.Status == ClientQuotaStatus.Available ? codexAccounts
+            : codexAccounts.Select(a => a with { Windows = a.Windows.Where(w => w.Source != QuotaDataSource.CodexAppServer).ToList() });
+        var observedClients = PolledFamilies.Where(f => f != ProviderFamily.Codex).Select(f =>
+            _quotaPolls.GetValueOrDefault(f)?.Reading?.HealthAccount(f, now)).OfType<AccountQuota>();
+        var monitoredAccounts = claudeAccounts.Concat(reliableCodex).Concat(observedClients).ToList();
         if (Settings.LowQuotaNotifications)
         {
             var stateFile = Path.Combine(Paths.AppData, "alert-state.json");
             _alertState ??= File.Exists(stateFile) ? JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(stateFile)) ?? new() : new();
-            var plan = QuotaAlertPlanner.Plan(claudeAccounts.Concat(codexAccounts), _alertState, now, Settings.WarningBelowPercent, Settings.CriticalBelowPercent);
+            var plan = QuotaAlertPlanner.Plan(monitoredAccounts, _alertState, now, Settings.WarningBelowPercent, Settings.CriticalBelowPercent);
             if (plan.State.Count != _alertState.Count || plan.State.Any(kv => !_alertState.TryGetValue(kv.Key, out var v) || v != kv.Value))
             {
                 _alertState = plan.State;
@@ -366,7 +615,7 @@ public sealed class EngineWorker : IDisposable
             if (plan.Alerts.Count > 0) Alerts?.Invoke(plan.Alerts);
         }
 
-        var (level, reason) = QuotaAggregator.Health(claudeAccounts.Concat(codexAccounts), now, Settings.HealthUsesTightestWindow,
+        var (level, reason) = QuotaAggregator.Health(monitoredAccounts, now, Settings.HealthUsesTightestWindow,
                                                      Settings.WarningBelowPercent, Settings.CriticalBelowPercent);
         var installed = new List<string>();
         if (HelperPath is not null)
@@ -378,6 +627,9 @@ public sealed class EngineWorker : IDisposable
         {
             GeneratedAt = now, Claude = claude, Codex = codex, Health = level, HealthReason = reason,
             StatusLine = new StatusLineSummary(installed, sessions.FirstOrDefault()?.CapturedAt, HelperPath is not null),
+            TodayTokens = query?.TodayTokens(now),
+            IndexingUsageSources = _clientScanRunning && !_clientScanFinished,
+            CodexQuotaStatus = Settings.CodexLiveQuery ? codexQuota?.Status : ClientQuotaStatus.Disabled,
         };
         try { Json.WriteAtomically(Paths.QuotaCacheFile, SnapshotJson.Serialize(snap)); } catch { }
         Last = snap;
@@ -392,9 +644,13 @@ public sealed class EngineWorker : IDisposable
 
     public void Dispose()
     {
+        _clientScanStop.Cancel();
         foreach (var w in _watchers) w.Dispose();
         _heartbeat?.Dispose();
+        _quotaTimer?.Dispose();
+        try { _clientScan?.GetAwaiter().GetResult(); } catch { }
         _queue.CompleteAdding();
         _store?.Dispose();
+        _clientScanStop.Dispose();
     }
 }

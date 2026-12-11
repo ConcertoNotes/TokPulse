@@ -205,7 +205,12 @@ public enum CodexAuthResolver {
             mode = .thirdPartyApi; host = h
         } else if let a = i.appServer, let t = a.type {
             ev.append(.init("codex app-server", "account.type=\(t)"))
-            mode = t == "chatgpt" ? .officialSubscription : t == "apiKey" ? .officialApiKey : .unknown
+            switch t {
+            case "chatgpt": mode = .officialSubscription
+            case "apiKey": mode = .officialApiKey
+            case "signedOut": mode = .loggedOut
+            default: mode = .unknown
+            }
         } else if i.authMode == "chatgpt" || (i.hasChatGPTTokens && !i.hasStoredApiKey) {
             mode = .officialSubscription
         } else if i.hasStoredApiKey || i.authMode == "apikey" || i.envApiKey {

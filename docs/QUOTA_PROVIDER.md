@@ -12,6 +12,10 @@
 | Claude Desktop `plan-usage-history.json` | 非公开格式，但为本机官方客户端写出的非机密百分比 | 否 | 否 | Desktop 卡片的唯一来源；只有百分比，**没有重置时间**；明确标注来源与读数时间 |
 | `codex app-server` → `account/read`、`account/rateLimits/read` | 官方 CLI 提供给 IDE 的 JSON-RPC 接口（标为 experimental） | 否（由 Codex 自己处理认证） | 否 | Codex 主动查询来源，仅 ChatGPT 登录时调用 |
 | Codex 会话日志 `token_count.rate_limits.{primary,secondary}` | 官方客户端写出的日志 | 否 | 否 | 事件驱动补充来源；API 模式下全为 null（本机实测） |
+| [Kimi Code KAP](https://github.com/moonshotai/kimi-code/blob/main/packages/kap-server/schema/contract.txt) `GET /api/v1/oauth/usage` | 官方客户端的本机接口 | 客户端生成的临时回环连接授权 | 否 | 读取 5 小时、7 天及上游返回的月度窗口 |
+| Gemini CLI 的 `CodeAssistServer.retrieveUserQuota` | 复用已安装客户端中供 `/stats model` 使用的代码 | 由 Gemini CLI 自行处理账号认证 | 否 | 读取每个模型的剩余量及重置时间 |
+| [Copilot CLI](https://github.com/github/copilot-sdk/blob/main/docs/features/usage-and-billing.md) `account.getQuota` | 官方 SDK 的 JSON-RPC 方法 | 由 Copilot CLI 自行处理账号认证 | 否 | 读取账号额度，包括客户端明确标为不限量的项目 |
+| [Antigravity CLI](https://antigravity.google/docs/cli/commands/usage/) `agy usage --json` | 官方命令（1.5.22+） | 由 Antigravity CLI 自行处理账号认证 | 否 | 读取命令返回的模型组额度 |
 | `api.anthropic.com/api/oauth/usage` + Keychain OAuth token | **非公开**，需读取 token | 是 | 否 | **拒绝** |
 | claude.ai 网页接口 + 浏览器 Cookie | 非公开 | 是 | 否 | **拒绝** |
 | `chatgpt.com/backend-api/wham/usage` + auth.json token | 非公开 | 是 | 否 | **拒绝** |
@@ -70,10 +74,13 @@ Claude Code 与 Claude Desktop **始终分开检查、分开展示**，即使登
 |---|---|
 | 状态栏捕获（Claude Code） | FSEvents（文件写入即触发，2 s 合并），无轮询；Claude Code 每次回复后推送 |
 | Desktop 本地记录 | 面板打开 + 后台心跳（按设置频率；"仅手动"时 15 min）比较 mtime |
-| Codex app-server | 后台按设置频率；面板打开时缓存超过 min(设置频率, 5 min) 才刷新；"仅手动"时只有刷新按钮会查询；手动刷新 30 s 节流；失败 2ⁿ 分钟退避（上限 30 min）；离线暂停；休眠暂停，唤醒后校验 |
+| Codex app-server | 后台按设置频率查询。先通过 `account/read` 确认 ChatGPT 登录，再读取各额度池。会话日志以额度池 ID 归属，登录变更会使旧读数失效 |
 | Codex 会话日志 | 随日志增量解析 |
+| Kimi Code、Gemini CLI、Copilot CLI、Antigravity CLI | 后台按设置频率查询，读数仅在当前进程缓存。额度监控与面板的开关及当前来源无关 |
 
-Codex `account/rateLimits/read` 在非 ChatGPT 认证下返回 `"chatgpt authentication required to read rate limits"`（本机实测），此时计入退避且不显示额度。
+- 在线来源各自调度，默认每 5 分钟查询。进入「仅手动」后关闭主动查询；Claude Code 的状态栏推送仍然生效。
+- 网络恢复、系统唤醒或跨过重置时间时触发补查；同一来源两次查询至少间隔 30 秒。暂时失败时重试间隔从 60 秒指数递增，最大为当前设置的刷新间隔。
+- 查询失败时，保留上次读数的原始时间并标灰；退出登录后清除读数。只使用当前的可靠百分比读数参与整体健康状态与阈值通知。
 
 ## 7. 额度历史、用完预测与低额度通知
 

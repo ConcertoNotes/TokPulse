@@ -33,8 +33,9 @@ case "usage":
     let roots = UsageIngestor.defaultRoots(paths: paths, claudeConfigDirs: [paths.defaultClaudeConfigDir], codexHome: paths.defaultCodexHome)
     let t0 = Date()
     let r = ingestor.scan(roots: roots)
+    let extra = ClientUsageIngestor(store: store, pricing: .bundled, home: paths.home).scan()
     let dt = Date().timeIntervalSince(t0)
-    FileHandle.standardError.write("ingested files=\(r.filesRead) events=\(r.eventsAccepted) bytes=\(r.bytesRead) in \(String(format: "%.2f", dt))s\n".data(using: .utf8)!)
+    FileHandle.standardError.write("ingested files=\(r.filesRead) events=\(r.eventsAccepted + extra) bytes=\(r.bytesRead) in \(String(format: "%.2f", dt))s\n".data(using: .utf8)!)
     let q = UsageQuery(store: store, pricing: .bundled)
     for fam in ProviderFamily.allCases {
         let s = q.summary(family: fam)

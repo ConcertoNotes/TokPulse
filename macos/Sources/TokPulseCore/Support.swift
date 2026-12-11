@@ -151,13 +151,14 @@ public enum DateParse {
     /// Accepts epoch seconds, epoch millis, or ISO strings.
     public static func flexible(_ v: Any?) -> Date? {
         if let s = v as? String { return iso8601(s) ?? Double(s).flatMap { epoch($0) } }
-        if let n = v as? NSNumber { return epoch(n.doubleValue) }
+        if let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return epoch(n.doubleValue) }
         return nil
     }
 
     public static func epoch(_ d: Double) -> Date? {
-        guard d > 0 else { return nil }
-        return Date(timeIntervalSince1970: d > 1e11 ? d / 1000 : d)
+        let seconds = d > 1e11 ? d / 1000 : d
+        guard seconds.isFinite, seconds > 0, seconds < 253_402_300_800 else { return nil }
+        return Date(timeIntervalSince1970: seconds)
     }
 }
 

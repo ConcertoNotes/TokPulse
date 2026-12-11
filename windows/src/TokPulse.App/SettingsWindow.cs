@@ -109,7 +109,7 @@ public sealed class SettingsWindow : Window
         interval.SelectionChanged += (_, _) => { s.RefreshIntervalMinutes = AppSettings.RefreshChoices[Math.Max(0, interval.SelectedIndex)]; App.Current.ApplySettings(); };
         p.Children.Add(interval);
         p.Children.Add(Toggle("额度变为琥珀色 / 红色时发送系统通知", s.LowQuotaNotifications, v => s.LowQuotaNotifications = v));
-        p.Children.Add(Ui.Text("Claude Code 额度由状态栏实时推送，不需要轮询；后台刷新只影响 Codex 官方接口查询和本地文件检查。每个额度窗口每个周期最多提醒两次（琥珀、红色各一次）。", 11, secondary: true, wrap: true));
+        p.Children.Add(Ui.Text("Codex、Kimi、Gemini、Copilot 和 Antigravity 按此频率在后台同步。Claude Code 在收到回复后通过状态栏更新。", 11, secondary: true, wrap: true));
 
         p.Children.Add(Section("桌面宠物"));
         var slider = new Slider { Header = "图标大小（DIP）", Minimum = 40, Maximum = 64, StepFrequency = 2, Value = s.PetSize };
